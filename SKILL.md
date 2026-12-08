@@ -35,8 +35,9 @@ The CLI prints the saved path and scan status. The CSV includes links, dates,
 post text, any attached LinkedIn article, media URLs, and visible impressions,
 reactions, comments, or reposts. The `mediaUrls` column holds a JSON array of
 HTTP(S) URLs from each rendered card, with `[]` when none are exposed. A video
-poster can appear when the feed exposes no direct video URL. Blank metric
-cells indicate values the feed did not expose. The script reads rendered cards on the activity page and leaves
-individual posts, article pages, and analytics unopened.
+cover can appear when the feed exposes no reusable playback URL. Blank metric
+cells indicate values the feed did not expose. The script reads rendered cards
+on the activity page and leaves individual posts, article pages, and analytics
+unopened.
 If the scan stops before reaching the requested count, report the number it
 found and the stop reason from the status field.

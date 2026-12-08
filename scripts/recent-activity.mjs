@@ -62,9 +62,10 @@ async function readCards(main, memberPath) {
       };
       const urls = new Set();
       for (const media of card.querySelectorAll('img, video, audio, a[download]')) {
-        if (!visible(media)) continue;
         const image = media.localName === 'img';
-        if (image && !media.closest(attachment)) continue;
+        const videoCover = image && media.matches('img[src*="/videocover-"], img[data-src*="/videocover-"]');
+        // LinkedIn hides its cover image after the player starts using a blob URL.
+        if (!videoCover && (!visible(media) || (image && !media.closest(attachment)))) continue;
         const source = [
           media.currentSrc, media.getAttribute('src'), media.getAttribute('data-src'),
           ...Array.from(media.querySelectorAll('source[src]'), (node) => node.getAttribute('src')),
