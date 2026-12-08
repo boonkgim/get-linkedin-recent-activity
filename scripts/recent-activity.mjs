@@ -234,6 +234,7 @@ async function readCards(main, memberPath, revealDocumentKey = null) {
       }
       return {
         key,
+        activityId: urn?.match(urnPattern) ? urn.split(':').at(-1) : postUrl?.match(/activity[-:](\d+)/)?.[1],
         item: eligible ? {
           type,
           ...metadata,
@@ -264,14 +265,40 @@ function appendedRows(previous, current) {
   return current;
 }
 
+const datePattern = /^\d{4}-\d{2}-\d{2}$/;
+const singaporeDay = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Singapore' });
+
+function isCalendarDay(value) {
+  const timestamp = Date.parse(value);
+  return datePattern.test(value) && Number.isFinite(timestamp) &&
+    new Date(timestamp).toISOString().slice(0, 10) === value;
+}
+
+export function publicationDay(date, activityId) {
+  if (isCalendarDay(date)) return date;
+  if (/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:?\d{2})$/i.test(date)) {
+    const timestamp = Date.parse(date);
+    if (Number.isFinite(timestamp)) return singaporeDay.format(timestamp);
+  }
+  // LinkedIn's numeric post IDs encode the publication timestamp in milliseconds.
+  if (/^\d{19}$/.test(activityId)) {
+    return singaporeDay.format(Number(BigInt(activityId) >> 22n));
+  }
+  return null;
+}
+
 export async function scanActivity(page, url, {
   untilCarousel = false,
-  count = untilCarousel ? Infinity : 10,
+  all = false,
+  since,
+  count = all || since || untilCarousel ? Infinity : 10,
   pages = Infinity,
   articlesOnly = false,
 } = {}) {
   const source = activityUrl(url);
   const result = { source, status: 'unavailable', pagesScanned: 0, items: [] };
+  const undated = new Set();
+  if (since) Object.assign(result, { since, undatedSkipped: 0 });
   const response = await page.goto(source, { waitUntil: 'domcontentloaded' });
   if (restricted(page)) return { ...result, status: 'sign-in-required' };
 
@@ -296,7 +323,7 @@ export async function scanActivity(page, url, {
   if (await empty.isVisible() && !await cards.isVisible()) return { ...result, status: 'empty' };
 
   const memberPath = expected.pathname.split('/recent-activity/')[0];
-  const deadline = Date.now() + 90000;
+  const deadline = Date.now() + (all || since ? 600_000 : 90_000);
   const capturedByKey = new Map();
   const finishCarousel = async (key, item) => {
     if (!item.documentCoverUrl) {
@@ -324,71 +351,87 @@ export async function scanActivity(page, url, {
     }
     scrollable.scrollTop = scrollable.scrollHeight;
   }, retry);
-  let previous = [];
-  let current = await readCards(main, memberPath);
-  while (current.length) {
-    result.pagesScanned += 1;
-    for (const { key, item } of current) {
-      const captured = capturedByKey.get(key);
-      if (!captured || !item) continue;
-      const formats = new Set([...captured.formats, ...item.formats]);
-      if (formats.size > 1) formats.delete('text_only');
-      if (formats.has('multi_image')) formats.delete('image');
-      if (formats.has('document_carousel')) formats.delete('document');
-      captured.formats = [...formats];
-      captured.documentTitle ??= item.documentTitle;
-      captured.documentPages ??= item.documentPages;
-      captured.documentCoverUrl ??= item.documentCoverUrl;
-      captured.articleCoverUrl ??= item.articleCoverUrl;
-      captured.mediaUrls = [...new Set([...captured.mediaUrls, ...item.mediaUrls])];
-    }
-    const existingCarousel = untilCarousel && [...capturedByKey].find(([, item]) => item.formats.includes('document_carousel'));
-    if (existingCarousel) {
-      return finishCarousel(...existingCarousel);
-    }
-    for (const { key, item } of appendedRows(previous, current)) {
-      if (item && (!articlesOnly || item.articleUrl)) {
-        result.items.push(item);
-        capturedByKey.set(key, item);
-        if (untilCarousel && item.formats.includes('document_carousel')) {
-          return finishCarousel(key, item);
+  try {
+    let previous = [];
+    let current = await readCards(main, memberPath);
+    while (current.length) {
+      result.pagesScanned += 1;
+      for (const { key, item } of current) {
+        const captured = capturedByKey.get(key);
+        if (!captured || !item) continue;
+        const formats = new Set([...captured.formats, ...item.formats]);
+        if (formats.size > 1) formats.delete('text_only');
+        if (formats.has('multi_image')) formats.delete('image');
+        if (formats.has('document_carousel')) formats.delete('document');
+        captured.formats = [...formats];
+        captured.documentTitle ??= item.documentTitle;
+        captured.documentPages ??= item.documentPages;
+        captured.documentCoverUrl ??= item.documentCoverUrl;
+        captured.articleCoverUrl ??= item.articleCoverUrl;
+        captured.mediaUrls = [...new Set([...captured.mediaUrls, ...item.mediaUrls])];
+      }
+      const existingCarousel = untilCarousel && [...capturedByKey].find(([, item]) => item.formats.includes('document_carousel'));
+      if (existingCarousel) {
+        return await finishCarousel(...existingCarousel);
+      }
+      for (const { key, activityId, item } of appendedRows(previous, current)) {
+        if (item && !capturedByKey.has(key) && (!articlesOnly || item.articleUrl)) {
+          if (since) {
+            const day = publicationDay(item.date, activityId);
+            if (!day) {
+              undated.add(key);
+              result.undatedSkipped = undated.size;
+              continue;
+            }
+            if (undated.delete(key)) result.undatedSkipped = undated.size;
+            if (day < since) continue;
+            item.date = day;
+          }
+          result.items.push(item);
+          capturedByKey.set(key, item);
+          if (untilCarousel && item.formats.includes('document_carousel')) {
+            return await finishCarousel(key, item);
+          }
         }
+        if (result.items.length >= count) return { ...result, status: 'count-reached' };
       }
-      if (result.items.length >= count) return { ...result, status: 'count-reached' };
-    }
 
-    if (result.pagesScanned >= pages) return { ...result, status: 'page-limit' };
-    if (Date.now() >= deadline) return { ...result, status: 'time-limit' };
+      if (result.pagesScanned >= pages) return { ...result, status: 'page-limit' };
+      if (Date.now() >= deadline) return { ...result, status: 'time-limit' };
 
-    const more = main.locator(moreSelector).filter({ hasText: /^\s*(show|load) more( results| activity| posts)?\s*$/i }).first();
-    const useButton = !await modernFeed.count() && await more.isVisible() && await more.isEnabled();
-    if (useButton) {
-      await more.click({ timeout: 3000 });
-    } else {
-      await scrollToEnd();
-    }
-
-    previous = current;
-    const retryAt = Date.now() + 1600;
-    const waitUntil = Math.min(deadline, Date.now() + 5000);
-    let retried = false;
-    do {
-      await page.waitForTimeout(350);
-      if (restricted(page)) return { ...result, status: 'sign-in-required' };
-      if (!await main.isVisible()) return { ...result, status: 'unavailable' };
-      current = await readCards(main, memberPath);
-      if (appendedRows(previous, current).length) break;
-      if (!useButton && !retried && Date.now() >= retryAt) {
-        await scrollToEnd(true);
-        retried = true;
+      const more = main.locator(moreSelector).filter({ hasText: /^\s*(show|load) more( results| activity| posts)?\s*$/i }).first();
+      const useButton = !await modernFeed.count() && await more.isVisible() && await more.isEnabled();
+      if (useButton) {
+        await more.click({ timeout: 3000 });
+      } else {
+        await scrollToEnd();
       }
-    } while (Date.now() < waitUntil);
 
-    if (!appendedRows(previous, current).length) {
-      return { ...result, status: Date.now() >= deadline ? 'time-limit' : 'no-more-loaded' };
+      previous = current;
+      const retryAt = Date.now() + 1600;
+      const waitUntil = Math.min(deadline, Date.now() + 5000);
+      let retried = false;
+      do {
+        await page.waitForTimeout(350);
+        if (restricted(page)) return { ...result, status: 'sign-in-required' };
+        if (!await main.isVisible()) return { ...result, status: 'unavailable' };
+        current = await readCards(main, memberPath);
+        if (appendedRows(previous, current).length) break;
+        if (!useButton && !retried && Date.now() >= retryAt) {
+          await scrollToEnd(true);
+          retried = true;
+        }
+      } while (Date.now() < waitUntil);
+
+      if (!appendedRows(previous, current).length) {
+        return { ...result, status: Date.now() >= deadline ? 'time-limit' : 'no-more-loaded' };
+      }
     }
+    return result;
+  } catch (error) {
+    if (!/\b(?:page|target) crashed\b/i.test(error.message)) throw error;
+    return { ...result, status: 'browser-crashed' };
   }
-  return result;
 }
 
 function positiveInteger(value, option) {
@@ -429,6 +472,8 @@ async function run(args) {
     options: {
       count: { type: 'string' },
       pages: { type: 'string' },
+      all: { type: 'boolean' },
+      since: { type: 'string' },
       'articles-only': { type: 'boolean' },
       'until-carousel': { type: 'boolean' },
       output: { type: 'string' },
@@ -437,14 +482,18 @@ async function run(args) {
     },
   });
   if (values.help) {
-    console.log('Usage: npm run --silent activity -- [profile URL] [--count N] [--pages N] [--articles-only] [--until-carousel] [--output FILE] [--login]');
+    console.log('Usage: npm run --silent activity -- [profile URL] [--count N] [--pages N] [--all | --since YYYY-MM-DD] [--articles-only] [--until-carousel] [--output FILE] [--login]');
     return;
   }
   if (positionals.length > 1) throw new Error('Provide at most one LinkedIn profile URL.');
   const url = activityUrl(positionals[0] || defaultUrl);
   const untilCarousel = values['until-carousel'];
-  const defaultCount = untilCarousel ? Infinity : 10;
-  const count = values.count === undefined ? defaultCount : positiveInteger(values.count, '--count');
+  const { all, since } = values;
+  if (since !== undefined && !isCalendarDay(since)) throw new Error('--since must be a valid YYYY-MM-DD date.');
+  if (all && (since || untilCarousel || values.count || values.pages)) {
+    throw new Error('--all cannot be combined with --since, --until-carousel, --count, or --pages.');
+  }
+  const count = values.count === undefined ? undefined : positiveInteger(values.count, '--count');
   const pages = values.pages === undefined ? Infinity : positiveInteger(values.pages, '--pages');
 
   await mkdir(profileDirectory, { recursive: true, mode: 0o700 });
@@ -470,8 +519,12 @@ async function run(args) {
   });
   try {
     const page = context.pages()[0] || await context.newPage();
-    const result = await scanActivity(page, url, { count, pages, articlesOnly: values['articles-only'], untilCarousel });
-    if (result.items.length || !['unavailable', 'sign-in-required'].includes(result.status)) {
+    if (all || since) {
+      // The activity report reads media links and covers without playing videos.
+      await page.route(/^https:\/\/[^/]+\.licdn\.com(?:.*\/playlist\/vid\/|\/.*mp4-|\/.*\.mp4(?:\?|$))/, route => route.abort());
+    }
+    const result = await scanActivity(page, url, { all, since, count, pages, articlesOnly: values['articles-only'], untilCarousel });
+    if (result.items.length || !['unavailable', 'sign-in-required', 'browser-crashed'].includes(result.status)) {
       const directory = process.env.npm_lifecycle_event === 'activity' ? process.env.INIT_CWD : process.cwd();
       result.savedTo = await saveActivityCsv(result.items, { directory, output: values.output });
     }
@@ -480,7 +533,7 @@ async function run(args) {
     if (result.status === 'sign-in-required') {
       console.error('Sign in first with npm run --silent activity -- --login');
       process.exitCode = 2;
-    } else if (result.status === 'unavailable') {
+    } else if (['unavailable', 'browser-crashed'].includes(result.status)) {
       process.exitCode = 1;
     }
   } finally {

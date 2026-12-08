@@ -1,6 +1,6 @@
 ---
 name: get-linkedin-recent-activity
-description: Quickly list the signed-in user's recent posts and articles from their LinkedIn All activity page with Node.js and Playwright, including post text and engagement metrics visible in the feed.
+description: Lists the signed-in user's LinkedIn posts and articles with visible post text and engagement metrics. Use when listing recent LinkedIn activity, everything the feed exposes, or activity since a date.
 ---
 
 # LinkedIn recent activity
@@ -27,6 +27,19 @@ npm --prefix /path/to/get-linkedin-recent-activity run --silent activity -- --co
 including the initial batch. Add `--articles-only` to count only feed items
 with a LinkedIn article. The script scrolls or uses the feed's own load-more
 control to request subsequent batches.
+
+```sh
+npm --prefix /path/to/get-linkedin-recent-activity run --silent activity -- --all
+npm --prefix /path/to/get-linkedin-recent-activity run --silent activity -- --since 2026-07-14
+```
+
+`--all` scans every batch the feed loads. `--since` includes
+the requested Singapore calendar day and scans past older cards because the
+feed can be out of order. It uses exact dates or dates derived from LinkedIn
+post IDs and reports undated items it skipped. Both options work with
+`--articles-only`, allow up to ten minutes, and skip video playback requests.
+A time limit or tab crash means the saved list is partial. When the feed stops
+loading, report coverage as all activity the feed exposed.
 
 Use `--until-carousel` to capture activity through the first document carousel.
 This mode scans past the default count of 10. It stops on the first match, when
