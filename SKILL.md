@@ -58,6 +58,10 @@ cells indicate values the feed did not expose. The script reads rendered cards
 on the activity page and leaves individual posts, article pages, and analytics
 unopened.
 
+Post text excludes LinkedIn's trailing `… more` button label. The button
+controls the feed display and does not establish that text is missing from
+the card's HTML.
+
 `type` is inferred from the activity card and can be `post`, `article`, or
 `repost`. The `formats` column is a JSON array and can contain multiple labels:
 `text_only`, `image`, `multi_image`, `video`, `linkedin_article`,

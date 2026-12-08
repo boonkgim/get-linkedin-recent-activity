@@ -200,9 +200,15 @@ async function readCards(main, memberPath, revealDocumentKey = null) {
       const time = card.querySelector('time');
       const date = card.querySelector('.update-components-actor__sub-description, .feed-shared-actor__sub-description');
       const body = card.querySelector('.update-components-text, .feed-shared-update-v2__description, [data-test-id="main-feed-activity-card__commentary"], [data-view-name="feed-commentary"]');
-      const description = content(body);
+      const rawDescription = content(body);
+      const moreLabel = /^(?:…|\.\.\.)\s*(?:see\s+)?more$/i;
+      const hasMoreButton = body && [...body.querySelectorAll('button, [role="button"]')]
+        .some((button) => moreLabel.test(content(button) || ''));
+      const description = hasMoreButton
+        ? rawDescription?.replace(/(?:^|\s)(?:…|\.\.\.)\s*(?:see\s+)?more$/i, '').trimEnd() || null
+        : rawDescription;
       const cardText = card.innerText;
-      const prefix = description ? cardText.split(description, 1)[0] : cardText.split(/Like\b/, 1)[0];
+      const prefix = rawDescription ? cardText.split(rawDescription, 1)[0] : cardText.split(/Like\b/, 1)[0];
       const relativeDate = prefix.split('\n').map((line) => line.trim())
         .find((line) => /^\d+\s?(?:mo|[smhdwy])(?:\s+ago)?(?:\s*[•·]|\s*$)/i.test(line))?.split(/[•·]/)[0].trim();
       // Reactions and comments in All activity can wrap somebody else's post.
