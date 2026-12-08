@@ -67,7 +67,8 @@ the card's HTML.
 `text_only`, `image`, `multi_image`, `video`, `linkedin_article`,
 `external_link_preview`, `document`, or `document_carousel`. A multi-page
 document viewer or an available next-page control distinguishes a document
-carousel. Separate photo attachments are classified as images. Record
+carousel. Separate photo attachments are classified as images. LinkedIn's
+automatic celebration artwork is excluded from photo attachments. Record
 `documentTitle` and `documentPages` when the card exposes them and leave those
 fields blank otherwise. These fields describe the feed card's visible evidence.
 The first rendered document page is saved as `documentCoverUrl` and included

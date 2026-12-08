@@ -57,6 +57,7 @@ async function readCards(main, memberPath, revealDocumentKey = null) {
       ...Array.from(media.querySelectorAll('source[src]'), (node) => node.getAttribute('src')),
       media.getAttribute('poster'), media.getAttribute('href'),
     ].map(httpUrl).find(Boolean) || null;
+    const celebrationImage = 'img[alt="View celebration image" i]';
     const mediaUrls = (card) => {
       const attachment = [
         '[data-view-name="feed-update-image"]',
@@ -68,6 +69,7 @@ async function readCards(main, memberPath, revealDocumentKey = null) {
       ].join(',');
       const urls = new Set();
       for (const media of card.querySelectorAll('img, video, audio, a[download]')) {
+        if (media.matches(celebrationImage)) continue;
         const image = media.localName === 'img';
         const videoCover = image && media.matches('img[src*="/videocover-"], img[data-src*="/videocover-"]');
         // LinkedIn hides its cover image after the player starts using a blob URL.
@@ -107,7 +109,7 @@ async function readCards(main, memberPath, revealDocumentKey = null) {
     };
     const number = '([\\d][\\d,.]*(?:\\s?[KMB])?)';
     const labeled = (label) => new RegExp('(?:^|\\b)' + number + '\\s+' + label + '\\b', 'i');
-    const photoSelector = '[data-view-name="feed-update-image"], .update-components-image img, .feed-shared-image img';
+    const photoSelector = ':is([data-view-name="feed-update-image"] img, img[data-view-name="feed-update-image"], .update-components-image img, .feed-shared-image img):not(' + celebrationImage + ')';
     const documentSelector = [
       '[data-view-name="feed-update-document"]',
       '[data-view-name="feed-document"]',
@@ -158,8 +160,7 @@ async function readCards(main, memberPath, revealDocumentKey = null) {
       if (card.querySelector('video, [data-view-name="feed-update-video"], img[src*="/videocover-"], img[data-src*="/videocover-"]')) {
         formats.push('video');
       }
-      const photos = [...card.querySelectorAll(photoSelector)].filter((element) =>
-        !document?.contains(element) && !element.parentElement?.closest(photoSelector));
+      const photos = [...card.querySelectorAll(photoSelector)].filter((image) => !document?.contains(image));
       if (photos.length) formats.push(photos.length > 1 ? 'multi_image' : 'image');
       if (article) formats.push('linkedin_article');
       const externalPreview = [...card.querySelectorAll('a[data-view-name="feed-article"][href], .update-components-article a[href], .feed-shared-article a[href]')]
