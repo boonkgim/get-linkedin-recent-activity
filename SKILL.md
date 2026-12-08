@@ -28,6 +28,11 @@ including the initial batch. Add `--articles-only` to count only feed items
 with a LinkedIn article. The script scrolls or uses the feed's own load-more
 control to request subsequent batches.
 
+Use `--until-carousel` to capture activity through the first document carousel.
+This mode scans past the default count of 10. It stops on the first match, when
+the feed stops loading, or when it reaches the scan timeout or an explicit
+`--count` or `--pages` limit. The CLI reports `carousel-found` when it finds one.
+
 The script saves rows in feed order under `linkedin/recent-activity/YYYY/MM-DD.csv`
 in the working folder, using today's local date. Pass `--output FILE` when the
 user provides a destination. Re-running for the same date refreshes the CSV.
@@ -48,6 +53,9 @@ document viewer or an available next-page control distinguishes a document
 carousel. Separate photo attachments are classified as images. Record
 `documentTitle` and `documentPages` when the card exposes them and leave those
 fields blank otherwise. These fields describe the feed card's visible evidence.
+The first rendered document page is saved as `documentCoverUrl` and included
+in `mediaUrls` when its image is available. In `--until-carousel` mode, scroll
+the matched viewer into view to let the feed load its cover.
 
 When a LinkedIn article card exposes an image linked to that article, the
 script puts it in `articleCoverUrl` and includes it in `mediaUrls`.

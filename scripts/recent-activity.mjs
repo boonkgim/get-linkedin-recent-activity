@@ -24,7 +24,7 @@ const blockedPath = /^\/(login|uas|authwall|checkpoint|challenge)(\/|$)/;
 const moreSelector = ':is(button, a, [role="button"]):not(:is(' + cardSelector + ') *)';
 const csvColumns = [
   'type', 'formats', 'url', 'author', 'date', 'content', 'articleTitle', 'articleUrl', 'articleCoverUrl',
-  'documentTitle', 'documentPages', 'mediaUrls',
+  'documentTitle', 'documentPages', 'documentCoverUrl', 'mediaUrls',
   'impressions', 'reactions', 'comments', 'reposts',
 ];
 
@@ -42,8 +42,8 @@ function restricted(page) {
   return blockedPath.test(new URL(page.url()).pathname);
 }
 
-async function readCards(main, memberPath) {
-  return main.evaluate((root, { selector, memberPath }) => {
+async function readCards(main, memberPath, revealDocumentKey = null) {
+  return main.evaluate((root, { selector, memberPath, revealDocumentKey }) => {
     const visible = (node) => node?.getClientRects().length > 0;
     const inline = (value) => value?.replace(/\s+/g, ' ').trim() || null;
     const content = (node) => visible(node) ? node.innerText?.trim() || null : null;
@@ -111,6 +111,7 @@ async function readCards(main, memberPath) {
     const documentSelector = [
       '[data-view-name="feed-update-document"]',
       '[data-view-name="feed-document"]',
+      '[data-view-name="feed-document-container"]',
       '[data-test-id="document-viewer"]',
       '.update-components-document',
       '.feed-shared-document',
@@ -122,7 +123,12 @@ async function readCards(main, memberPath) {
       const document = card.querySelector(documentSelector);
       let documentTitle = null;
       let documentPages = null;
+      let documentCoverUrl = null;
       if (document) {
+        const firstPage = document.querySelector('[data-page-card="true"]');
+        const cover = firstPage?.querySelector('img[src], img[data-src]') ||
+          document.querySelector('img[src*="/feedshare-document-cover-images"], img[data-src*="/feedshare-document-cover-images"]');
+        if (cover) documentCoverUrl = mediaSource(cover);
         const documentLabels = [document.getAttribute('aria-label'),
           ...Array.from(document.querySelectorAll('[aria-label], [aria-valuetext], [role="status"], span'), (element) =>
             element.getAttribute('aria-valuetext') || element.getAttribute('aria-label') || content(element)),
@@ -139,11 +145,14 @@ async function readCards(main, memberPath) {
         }
         const title = document.querySelector('[data-view-name="feed-document-title"], [data-view-name="feed-update-document-title"], .update-components-document__title, .feed-shared-document__title, [role="heading"], h3, h4');
         const label = document.getAttribute('aria-label');
+        const viewerHeader = document.closest('[componentkey^="document-container-"]')?.parentElement;
+        const headerText = [...(viewerHeader?.children ?? [])].filter((element) => !element.contains(document)).map(content).filter(Boolean).join(' ');
+        const headerTitle = inline(headerText)?.match(/^(.+?)\s*·\s*\d+\s+pages?\b/i)?.[1];
         documentTitle = inline(content(title) ||
-          label?.match(/^document(?: viewer)?:\s*(.+)$/i)?.[1]);
+          label?.match(/^document(?: viewer)?:\s*(.+)$/i)?.[1] || headerTitle);
         const nextPage = [...document.querySelectorAll('button, [role="button"]')].some((button) =>
           visible(button) && !button.matches(':disabled, [aria-disabled="true"]') &&
-          /^next (page|slide)\b/i.test(button.getAttribute('aria-label') || content(button) || ''));
+          /^(?:go to )?next (page|slide)\b/i.test(button.getAttribute('aria-label') || content(button) || ''));
         formats.push(documentPages > 1 || (documentPages === null && nextPage) ? 'document_carousel' : 'document');
       }
       if (card.querySelector('video, [data-view-name="feed-update-video"], img[src*="/videocover-"], img[data-src*="/videocover-"]')) {
@@ -162,7 +171,7 @@ async function readCards(main, memberPath) {
       if (!formats.length && description && !card.querySelector('[data-view-name*="poll"], [data-view-name*="event"], iframe, object, embed, audio')) {
         formats.push('text_only');
       }
-      return { formats, documentTitle, documentPages };
+      return { formats, documentTitle, documentPages, documentCoverUrl };
     };
 
     return [...root.querySelectorAll(selector)].filter((card) =>
@@ -211,14 +220,23 @@ async function readCards(main, memberPath) {
       const articleTitle = inline(content(article?.link));
       const articleCoverUrl = articleCover(card, article);
       const attachments = mediaUrls(card);
-      if (articleCoverUrl && !attachments.includes(articleCoverUrl)) attachments.push(articleCoverUrl);
+      const metadata = attachmentMetadata(card, description, article);
+      for (const cover of [articleCoverUrl, metadata.documentCoverUrl]) {
+        if (cover && !attachments.includes(cover)) attachments.push(cover);
+      }
       const postUrl = urnPattern.test(urn) ? location.origin + '/feed/update/' + urn + '/' : postLink?.url.href;
       const type = repost ? 'repost' : article && !description ? 'article' : 'post';
+      const key = urn || postUrl || article?.url.href || card.getAttribute('componentkey') || description || inline(cardText)?.slice(0, 120);
+      if (revealDocumentKey && key === revealDocumentKey) {
+        const viewer = card.querySelector(documentSelector);
+        const documentPanel = viewer?.closest('[componentkey^="document-container-"]') || viewer;
+        (visible(documentPanel) ? documentPanel : card).scrollIntoView({ block: 'center' });
+      }
       return {
-        key: urn || postUrl || article?.url.href || card.getAttribute('componentkey') || description || inline(cardText)?.slice(0, 120),
+        key,
         item: eligible ? {
           type,
-          ...attachmentMetadata(card, description, article),
+          ...metadata,
           url: type === 'article' ? article.url.href : postUrl || article?.url.href || null,
           author,
           date: time?.getAttribute('datetime') || content(time) || inline(content(date)?.split('•')[0]) || relativeDate || null,
@@ -234,7 +252,7 @@ async function readCards(main, memberPath) {
         } : null,
       };
     });
-  }, { selector: cardSelector, memberPath });
+  }, { selector: cardSelector, memberPath, revealDocumentKey });
 }
 
 function appendedRows(previous, current) {
@@ -246,7 +264,12 @@ function appendedRows(previous, current) {
   return current;
 }
 
-export async function scanActivity(page, url, { count = 10, pages = Infinity, articlesOnly = false } = {}) {
+export async function scanActivity(page, url, {
+  untilCarousel = false,
+  count = untilCarousel ? Infinity : 10,
+  pages = Infinity,
+  articlesOnly = false,
+} = {}) {
   const source = activityUrl(url);
   const result = { source, status: 'unavailable', pagesScanned: 0, items: [] };
   const response = await page.goto(source, { waitUntil: 'domcontentloaded' });
@@ -275,6 +298,23 @@ export async function scanActivity(page, url, { count = 10, pages = Infinity, ar
   const memberPath = expected.pathname.split('/recent-activity/')[0];
   const deadline = Date.now() + 90000;
   const capturedByKey = new Map();
+  const finishCarousel = async (key, item) => {
+    if (!item.documentCoverUrl) {
+      await readCards(main, memberPath, key);
+      const waitUntil = Date.now() + 4500;
+      while (Date.now() < waitUntil) {
+        await page.waitForTimeout(350);
+        if (restricted(page) || !await main.isVisible()) break;
+        const current = (await readCards(main, memberPath)).find((row) => row.key === key)?.item;
+        if (current?.documentCoverUrl) {
+          item.documentCoverUrl = current.documentCoverUrl;
+          item.mediaUrls = [...new Set([...item.mediaUrls, ...current.mediaUrls])];
+          break;
+        }
+      }
+    }
+    return { ...result, status: 'carousel-found' };
+  };
   const scrollToEnd = (retry = false) => main.evaluate(async (element, retryScroll) => {
     const scrollable = element.scrollHeight > element.clientHeight && /auto|scroll/.test(getComputedStyle(element).overflowY)
       ? element : document.scrollingElement;
@@ -298,13 +338,21 @@ export async function scanActivity(page, url, { count = 10, pages = Infinity, ar
       captured.formats = [...formats];
       captured.documentTitle ??= item.documentTitle;
       captured.documentPages ??= item.documentPages;
+      captured.documentCoverUrl ??= item.documentCoverUrl;
       captured.articleCoverUrl ??= item.articleCoverUrl;
       captured.mediaUrls = [...new Set([...captured.mediaUrls, ...item.mediaUrls])];
+    }
+    const existingCarousel = untilCarousel && [...capturedByKey].find(([, item]) => item.formats.includes('document_carousel'));
+    if (existingCarousel) {
+      return finishCarousel(...existingCarousel);
     }
     for (const { key, item } of appendedRows(previous, current)) {
       if (item && (!articlesOnly || item.articleUrl)) {
         result.items.push(item);
         capturedByKey.set(key, item);
+        if (untilCarousel && item.formats.includes('document_carousel')) {
+          return finishCarousel(key, item);
+        }
       }
       if (result.items.length >= count) return { ...result, status: 'count-reached' };
     }
@@ -379,21 +427,24 @@ async function run(args) {
     args,
     allowPositionals: true,
     options: {
-      count: { type: 'string', default: '10' },
+      count: { type: 'string' },
       pages: { type: 'string' },
       'articles-only': { type: 'boolean' },
+      'until-carousel': { type: 'boolean' },
       output: { type: 'string' },
       login: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
     },
   });
   if (values.help) {
-    console.log('Usage: npm run --silent activity -- [profile URL] [--count N] [--pages N] [--articles-only] [--output FILE] [--login]');
+    console.log('Usage: npm run --silent activity -- [profile URL] [--count N] [--pages N] [--articles-only] [--until-carousel] [--output FILE] [--login]');
     return;
   }
   if (positionals.length > 1) throw new Error('Provide at most one LinkedIn profile URL.');
   const url = activityUrl(positionals[0] || defaultUrl);
-  const count = positiveInteger(values.count, '--count');
+  const untilCarousel = values['until-carousel'];
+  const defaultCount = untilCarousel ? Infinity : 10;
+  const count = values.count === undefined ? defaultCount : positiveInteger(values.count, '--count');
   const pages = values.pages === undefined ? Infinity : positiveInteger(values.pages, '--pages');
 
   await mkdir(profileDirectory, { recursive: true, mode: 0o700 });
@@ -419,7 +470,7 @@ async function run(args) {
   });
   try {
     const page = context.pages()[0] || await context.newPage();
-    const result = await scanActivity(page, url, { count, pages, articlesOnly: values['articles-only'] });
+    const result = await scanActivity(page, url, { count, pages, articlesOnly: values['articles-only'], untilCarousel });
     if (result.items.length || !['unavailable', 'sign-in-required'].includes(result.status)) {
       const directory = process.env.npm_lifecycle_event === 'activity' ? process.env.INIT_CWD : process.cwd();
       result.savedTo = await saveActivityCsv(result.items, { directory, output: values.output });
