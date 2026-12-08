@@ -20,13 +20,13 @@ Start the scan from the user's working folder so the report lands there.
 Use the actual absolute path to this skill as the npm prefix.
 
 ```sh
-npm --prefix /path/to/get-linkedin-recent-activity run --silent activity -- --count 10 --pages 3
+npm --prefix /path/to/get-linkedin-recent-activity run --silent activity
 ```
 
-`--count` defaults to 10. `--pages` optionally caps the number of batches,
-including the initial batch. Add `--articles-only` to count only feed items
-with a LinkedIn article. The script scrolls or uses the feed's own load-more
-control to request subsequent batches.
+The default scan collects one full feed batch. Use `--pages 2` to collect
+up to two batches, or `--count N` to limit the number of entries instead.
+LinkedIn controls each batch's size. Add `--articles-only` to include only
+items with a LinkedIn article.
 
 ```sh
 npm --prefix /path/to/get-linkedin-recent-activity run --silent activity -- --all
@@ -42,11 +42,11 @@ A time limit or tab crash means the saved list is partial. When the feed stops
 loading, report coverage as all activity the feed exposed.
 
 Use `--until-carousel` to capture activity through the first document carousel.
-This mode scans past the default count of 10. It stops on the first match, when
+It stops on the first match, when
 the feed stops loading, or when it reaches the scan timeout or an explicit
 `--count` or `--pages` limit. The CLI reports `carousel-found` when it finds one.
 
-The script saves rows in feed order under `linkedin/recent-activity/YYYY/MM-DD.csv`
+The script saves rows in feed order under `linkedin/recent-activity/YYYY/MM/DD.csv`
 in the working folder, using today's local date. Pass `--output FILE` when the
 user provides a destination. Re-running for the same date refreshes the CSV.
 The CLI prints the saved path and scan status. The CSV includes links, dates,

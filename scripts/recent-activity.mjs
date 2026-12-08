@@ -291,10 +291,12 @@ export async function scanActivity(page, url, {
   untilCarousel = false,
   all = false,
   since,
-  count = all || since || untilCarousel ? Infinity : 10,
-  pages = Infinity,
+  count = Infinity,
+  pages,
   articlesOnly = false,
 } = {}) {
+  const useDefaultBatch = !all && !since && !untilCarousel && count === Infinity;
+  pages ??= useDefaultBatch ? 1 : Infinity;
   const source = activityUrl(url);
   const result = { source, status: 'unavailable', pagesScanned: 0, items: [] };
   const undated = new Set();
@@ -446,7 +448,7 @@ export async function saveActivityCsv(items, { directory = process.cwd(), output
   const year = String(date.getFullYear());
   const month = String(date.getMonth() + 1).padStart(2, '0');
   const day = String(date.getDate()).padStart(2, '0');
-  const destination = resolve(directory, output || join('linkedin', 'recent-activity', year, month + '-' + day + '.csv'));
+  const destination = resolve(directory, output || join('linkedin', 'recent-activity', year, month, day + '.csv'));
   const encode = (value) => {
     const field = String(value ?? '');
     return /[",\r\n]/.test(field) ? '"' + field.replaceAll('"', '""') + '"' : field;
@@ -494,7 +496,7 @@ async function run(args) {
     throw new Error('--all cannot be combined with --since, --until-carousel, --count, or --pages.');
   }
   const count = values.count === undefined ? undefined : positiveInteger(values.count, '--count');
-  const pages = values.pages === undefined ? Infinity : positiveInteger(values.pages, '--pages');
+  const pages = values.pages === undefined ? undefined : positiveInteger(values.pages, '--pages');
 
   await mkdir(profileDirectory, { recursive: true, mode: 0o700 });
   if (values.login) {
