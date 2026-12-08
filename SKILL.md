@@ -39,5 +39,18 @@ cover can appear when the feed exposes no reusable playback URL. Blank metric
 cells indicate values the feed did not expose. The script reads rendered cards
 on the activity page and leaves individual posts, article pages, and analytics
 unopened.
+
+`type` is inferred from the activity card and can be `post`, `article`, or
+`repost`. The `formats` column is a JSON array and can contain multiple labels:
+`text_only`, `image`, `multi_image`, `video`, `linkedin_article`,
+`external_link_preview`, `document`, or `document_carousel`. A multi-page
+document viewer or an available next-page control distinguishes a document
+carousel. Separate photo attachments are classified as images. Record
+`documentTitle` and `documentPages` when the card exposes them and leave those
+fields blank otherwise. These fields describe the feed card's visible evidence.
+
+When a LinkedIn article card exposes an image linked to that article, the
+script puts it in `articleCoverUrl` and includes it in `mediaUrls`.
+
 If the scan stops before reaching the requested count, report the number it
 found and the stop reason from the status field.

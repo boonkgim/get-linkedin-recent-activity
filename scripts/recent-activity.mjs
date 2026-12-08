@@ -23,7 +23,8 @@ const emptyMessage = /no (recent )?activity\b|nothing to see (here|for now)/i;
 const blockedPath = /^\/(login|uas|authwall|checkpoint|challenge)(\/|$)/;
 const moreSelector = ':is(button, a, [role="button"]):not(:is(' + cardSelector + ') *)';
 const csvColumns = [
-  'type', 'url', 'author', 'date', 'content', 'articleTitle', 'articleUrl', 'mediaUrls',
+  'type', 'formats', 'url', 'author', 'date', 'content', 'articleTitle', 'articleUrl', 'articleCoverUrl',
+  'documentTitle', 'documentPages', 'mediaUrls',
   'impressions', 'reactions', 'comments', 'reposts',
 ];
 
@@ -46,6 +47,16 @@ async function readCards(main, memberPath) {
     const visible = (node) => node?.getClientRects().length > 0;
     const inline = (value) => value?.replace(/\s+/g, ' ').trim() || null;
     const content = (node) => visible(node) ? node.innerText?.trim() || null : null;
+    const httpUrl = (value) => {
+      if (!value || !URL.canParse(value, location.href)) return null;
+      const url = new URL(value, location.href);
+      return /^https?:$/.test(url.protocol) ? url.href : null;
+    };
+    const mediaSource = (media) => [
+      media.currentSrc, media.getAttribute('src'), media.getAttribute('data-src'),
+      ...Array.from(media.querySelectorAll('source[src]'), (node) => node.getAttribute('src')),
+      media.getAttribute('poster'), media.getAttribute('href'),
+    ].map(httpUrl).find(Boolean) || null;
     const mediaUrls = (card) => {
       const attachment = [
         '[data-view-name="feed-update-image"]',
@@ -55,22 +66,13 @@ async function readCards(main, memberPath) {
         '.update-components-article',
         '.feed-shared-image',
       ].join(',');
-      const httpUrl = (value) => {
-        if (!value || !URL.canParse(value, location.href)) return null;
-        const url = new URL(value, location.href);
-        return /^https?:$/.test(url.protocol) ? url.href : null;
-      };
       const urls = new Set();
       for (const media of card.querySelectorAll('img, video, audio, a[download]')) {
         const image = media.localName === 'img';
         const videoCover = image && media.matches('img[src*="/videocover-"], img[data-src*="/videocover-"]');
         // LinkedIn hides its cover image after the player starts using a blob URL.
         if (!videoCover && (!visible(media) || (image && !media.closest(attachment)))) continue;
-        const source = [
-          media.currentSrc, media.getAttribute('src'), media.getAttribute('data-src'),
-          ...Array.from(media.querySelectorAll('source[src]'), (node) => node.getAttribute('src')),
-          media.getAttribute('poster'), media.getAttribute('href'),
-        ].map(httpUrl).find(Boolean);
+        const source = mediaSource(media);
         if (source) urls.add(source);
       }
       return [...urls];
@@ -86,6 +88,16 @@ async function readCards(main, memberPath) {
         return null;
       }
     };
+    const articleCover = (card, article) => {
+      if (!article) return null;
+      const legacy = '.update-components-article, .feed-shared-article';
+      const selector = '[data-view-name="feed-article-image"] img, [data-view-name="feed-article"] img, :is(' + legacy + ') img';
+      const matchesArticle = (link) => link && linkedIn(link.href)?.href === article.url.href;
+      return [...card.querySelectorAll(selector)].filter((image) =>
+        matchesArticle(image.closest('a[href]')) ||
+        [...(image.closest(legacy)?.querySelectorAll('a[href]') ?? [])].some(matchesArticle))
+        .map(mediaSource).find(Boolean) || null;
+    };
     const metric = (labels, pattern) => {
       for (const label of labels) {
         const match = inline(label)?.match(pattern);
@@ -95,6 +107,63 @@ async function readCards(main, memberPath) {
     };
     const number = '([\\d][\\d,.]*(?:\\s?[KMB])?)';
     const labeled = (label) => new RegExp('(?:^|\\b)' + number + '\\s+' + label + '\\b', 'i');
+    const photoSelector = '[data-view-name="feed-update-image"], .update-components-image img, .feed-shared-image img';
+    const documentSelector = [
+      '[data-view-name="feed-update-document"]',
+      '[data-view-name="feed-document"]',
+      '[data-test-id="document-viewer"]',
+      '.update-components-document',
+      '.feed-shared-document',
+      '[role="region"][aria-label^="Document" i]',
+      'iframe[title*="document viewer" i]',
+    ].join(',');
+    const attachmentMetadata = (card, description, article) => {
+      const formats = [];
+      const document = card.querySelector(documentSelector);
+      let documentTitle = null;
+      let documentPages = null;
+      if (document) {
+        const documentLabels = [document.getAttribute('aria-label'),
+          ...Array.from(document.querySelectorAll('[aria-label], [aria-valuetext], [role="status"], span'), (element) =>
+            element.getAttribute('aria-valuetext') || element.getAttribute('aria-label') || content(element)),
+          content(document)];
+        for (const label of documentLabels) {
+          const text = inline(label);
+          const count = text?.match(/\b(?:page|slide)\s+\d+\s+(?:of|\/)\s+(\d+)\b/i) ||
+            text?.match(/^(\d+)\s+pages?$/i) ||
+            text?.match(/^\d+\s*\/\s*(\d+)$/);
+          if (count && Number(count[1]) > 0) {
+            documentPages = Number(count[1]);
+            break;
+          }
+        }
+        const title = document.querySelector('[data-view-name="feed-document-title"], [data-view-name="feed-update-document-title"], .update-components-document__title, .feed-shared-document__title, [role="heading"], h3, h4');
+        const label = document.getAttribute('aria-label');
+        documentTitle = inline(content(title) ||
+          label?.match(/^document(?: viewer)?:\s*(.+)$/i)?.[1]);
+        const nextPage = [...document.querySelectorAll('button, [role="button"]')].some((button) =>
+          visible(button) && !button.matches(':disabled, [aria-disabled="true"]') &&
+          /^next (page|slide)\b/i.test(button.getAttribute('aria-label') || content(button) || ''));
+        formats.push(documentPages > 1 || (documentPages === null && nextPage) ? 'document_carousel' : 'document');
+      }
+      if (card.querySelector('video, [data-view-name="feed-update-video"], img[src*="/videocover-"], img[data-src*="/videocover-"]')) {
+        formats.push('video');
+      }
+      const photos = [...card.querySelectorAll(photoSelector)].filter((element) =>
+        !document?.contains(element) && !element.parentElement?.closest(photoSelector));
+      if (photos.length) formats.push(photos.length > 1 ? 'multi_image' : 'image');
+      if (article) formats.push('linkedin_article');
+      const externalPreview = [...card.querySelectorAll('a[data-view-name="feed-article"][href], .update-components-article a[href], .feed-shared-article a[href]')]
+        .some((link) => {
+          const url = new URL(link.href, location.href);
+          return /^https?:$/.test(url.protocol) && (!/(^|\.)linkedin\.com$/i.test(url.hostname) || url.pathname.startsWith('/redir/'));
+        });
+      if (externalPreview) formats.push('external_link_preview');
+      if (!formats.length && description && !card.querySelector('[data-view-name*="poll"], [data-view-name*="event"], iframe, object, embed, audio')) {
+        formats.push('text_only');
+      }
+      return { formats, documentTitle, documentPages };
+    };
 
     return [...root.querySelectorAll(selector)].filter((card) =>
       visible(card) && !card.parentElement?.closest(selector)).map((card) => {
@@ -115,8 +184,10 @@ async function readCards(main, memberPath) {
         .map((node) => node.getAttribute('data-urn')).find((value) => urnPattern.test(value)) ||
         analytics?.url.pathname.split('/')[3];
       const postLink = links.find(({ url }) => /^\/(feed\/update\/urn:li:|posts\/)/.test(url.pathname));
-      const article = links.find(({ link, url }) => url.pathname.startsWith('/pulse/') && content(link)) ||
-        links.find(({ url }) => url.pathname.startsWith('/pulse/'));
+      const pulseLinks = links.filter(({ url }) => url.pathname.startsWith('/pulse/'));
+      const article = pulseLinks.find(({ link }) => link.matches('[data-view-name="feed-article-description"], [data-view-name="feed-article"]')) ||
+        pulseLinks.find(({ link }) => link.matches('[data-view-name="feed-article-image"]')) ||
+        pulseLinks.find(({ link }) => content(link)) || pulseLinks[0];
       const time = card.querySelector('time');
       const date = card.querySelector('.update-components-actor__sub-description, .feed-shared-actor__sub-description');
       const body = card.querySelector('.update-components-text, .feed-shared-update-v2__description, [data-test-id="main-feed-activity-card__commentary"], [data-view-name="feed-commentary"]');
@@ -138,19 +209,24 @@ async function readCards(main, memberPath) {
         ?.match(new RegExp('^' + number + '$', 'i'))?.[1] || null;
       const ownMetrics = !otherActor;
       const articleTitle = inline(content(article?.link));
+      const articleCoverUrl = articleCover(card, article);
+      const attachments = mediaUrls(card);
+      if (articleCoverUrl && !attachments.includes(articleCoverUrl)) attachments.push(articleCoverUrl);
       const postUrl = urnPattern.test(urn) ? location.origin + '/feed/update/' + urn + '/' : postLink?.url.href;
       const type = repost ? 'repost' : article && !description ? 'article' : 'post';
       return {
         key: urn || postUrl || article?.url.href || card.getAttribute('componentkey') || description || inline(cardText)?.slice(0, 120),
         item: eligible ? {
           type,
+          ...attachmentMetadata(card, description, article),
           url: type === 'article' ? article.url.href : postUrl || article?.url.href || null,
           author,
           date: time?.getAttribute('datetime') || content(time) || inline(content(date)?.split('•')[0]) || relativeDate || null,
           content: description,
           articleTitle,
           articleUrl: article?.url.href || null,
-          mediaUrls: mediaUrls(card),
+          articleCoverUrl,
+          mediaUrls: attachments,
           impressions: ownMetrics ? metric([impressionLabel, ...labels], labeled('(?:post )?impressions?')) : null,
           reactions: ownMetrics ? metric(labels, labeled('(?:total )?reactions?')) || badge('reaction-button') : null,
           comments: ownMetrics ? metric(labels, labeled('comments?')) || badge('feed-comment-button') : null,
@@ -214,9 +290,16 @@ export async function scanActivity(page, url, { count = 10, pages = Infinity, ar
     result.pagesScanned += 1;
     for (const { key, item } of current) {
       const captured = capturedByKey.get(key);
-      if (captured && item?.mediaUrls.length) {
-        captured.mediaUrls = [...new Set([...captured.mediaUrls, ...item.mediaUrls])];
-      }
+      if (!captured || !item) continue;
+      const formats = new Set([...captured.formats, ...item.formats]);
+      if (formats.size > 1) formats.delete('text_only');
+      if (formats.has('multi_image')) formats.delete('image');
+      if (formats.has('document_carousel')) formats.delete('document');
+      captured.formats = [...formats];
+      captured.documentTitle ??= item.documentTitle;
+      captured.documentPages ??= item.documentPages;
+      captured.articleCoverUrl ??= item.articleCoverUrl;
+      captured.mediaUrls = [...new Set([...captured.mediaUrls, ...item.mediaUrls])];
     }
     for (const { key, item } of appendedRows(previous, current)) {
       if (item && (!articlesOnly || item.articleUrl)) {
@@ -278,7 +361,7 @@ export async function saveActivityCsv(items, { directory = process.cwd(), output
     return /[",\r\n]/.test(field) ? '"' + field.replaceAll('"', '""') + '"' : field;
   };
   const rows = items.map((item) => csvColumns.map((column) =>
-    encode(column === 'mediaUrls' ? JSON.stringify(item.mediaUrls ?? []) : item[column])).join(','));
+    encode(column === 'mediaUrls' || column === 'formats' ? JSON.stringify(item[column] ?? []) : item[column])).join(','));
   const csv = [csvColumns.join(','), ...rows, ''].join('\r\n');
   await mkdir(dirname(destination), { recursive: true });
   const temporary = join(dirname(destination), '.linkedin-scan-' + randomUUID());
