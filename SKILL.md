@@ -1,0 +1,42 @@
+---
+name: get-linkedin-recent-activity
+description: Quickly list the signed-in user's recent posts and articles from their LinkedIn All activity page with Node.js and Playwright, including post text and engagement metrics visible in the feed.
+---
+
+# LinkedIn recent activity
+
+Use the user's own LinkedIn profile. The script defaults to Boon Kgim's
+[All activity page](https://www.linkedin.com/in/boonkgim/recent-activity/all/).
+Pass a different profile URL only when the signed-in user owns that profile.
+
+From this skill directory, run `npm ci` once. The script uses installed Google
+Chrome in a visible window with a dedicated local browser profile. For first
+use or when LinkedIn prompts for sign-in, run
+`npm run --silent activity -- --login` to open regular Chrome. Let the user
+sign in directly there and close the dedicated window when the LinkedIn feed
+opens. The browser session persists locally for subsequent Playwright scans.
+
+Start the scan from the user's working folder so the report lands there.
+Use the actual absolute path to this skill as the npm prefix.
+
+```sh
+npm --prefix /path/to/get-linkedin-recent-activity run --silent activity -- --count 10 --pages 3
+```
+
+`--count` defaults to 10. `--pages` optionally caps the number of batches,
+including the initial batch. Add `--articles-only` to count only feed items
+with a LinkedIn article. The script scrolls or uses the feed's own load-more
+control to request subsequent batches.
+
+The script saves rows in feed order under `linkedin/recent-activity/YYYY/MM-DD.csv`
+in the working folder, using today's local date. Pass `--output FILE` when the
+user provides a destination. Re-running for the same date refreshes the CSV.
+The CLI prints the saved path and scan status. The CSV includes links, dates,
+post text, any attached LinkedIn article, media URLs, and visible impressions,
+reactions, comments, or reposts. The `mediaUrls` column holds a JSON array of
+HTTP(S) URLs from each rendered card, with `[]` when none are exposed. A video
+poster can appear when the feed exposes no direct video URL. Blank metric
+cells indicate values the feed did not expose. The script reads rendered cards on the activity page and leaves
+individual posts, article pages, and analytics unopened.
+If the scan stops before reaching the requested count, report the number it
+found and the stop reason from the status field.

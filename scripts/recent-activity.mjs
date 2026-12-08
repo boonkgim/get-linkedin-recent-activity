@@ -1,0 +1,361 @@
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+import { pathToFileURL } from 'node:url';
+import { chromium } from 'playwright';
+
+const origin = 'https://www.linkedin.com';
+const defaultUrl = origin + '/in/boonkgim/recent-activity/all/';
+const profileDirectory = join(homedir(), '.local', 'share', 'linkedin-recent-activity', 'profile');
+const cardSelector = [
+  '[data-urn^="urn:li:activity:"]',
+  '[data-urn^="urn:li:ugcPost:"]',
+  '[data-urn^="urn:li:share:"]',
+  '.feed-shared-update-v2',
+  '[role="listitem"][componentkey^="update-card-focus"]',
+  'article',
+].join(',');
+const emptyMessage = /no (recent )?activity\b|nothing to see (here|for now)/i;
+const blockedPath = /^\/(login|uas|authwall|checkpoint|challenge)(\/|$)/;
+const moreSelector = ':is(button, a, [role="button"]):not(:is(' + cardSelector + ') *)';
+const csvColumns = [
+  'type', 'url', 'author', 'date', 'content', 'articleTitle', 'articleUrl', 'mediaUrls',
+  'impressions', 'reactions', 'comments', 'reposts',
+];
+
+export function activityUrl(input) {
+  const url = new URL(input);
+  const member = url.pathname.match(/^\/in\/([\w-]+)(?:\/recent-activity(?:\/[\w-]+)?)?\/?$/);
+  if (url.protocol !== 'https:' || !/^(www\.)?linkedin\.com$/.test(url.host) ||
+      url.username || url.password || !member) {
+    throw new Error('Use an HTTPS LinkedIn member profile or Recent activity URL.');
+  }
+  return origin + '/in/' + member[1] + '/recent-activity/all/';
+}
+
+function restricted(page) {
+  return blockedPath.test(new URL(page.url()).pathname);
+}
+
+async function readCards(main, memberPath) {
+  return main.evaluate((root, { selector, memberPath }) => {
+    const visible = (node) => node?.getClientRects().length > 0;
+    const inline = (value) => value?.replace(/\s+/g, ' ').trim() || null;
+    const content = (node) => visible(node) ? node.innerText?.trim() || null : null;
+    const mediaUrls = (card) => {
+      const attachment = [
+        '[data-view-name="feed-update-image"]',
+        '[data-view-name="feed-update-video"]',
+        '[data-view-name="feed-article"]',
+        '.update-components-image',
+        '.update-components-article',
+        '.feed-shared-image',
+      ].join(',');
+      const httpUrl = (value) => {
+        if (!value || !URL.canParse(value, location.href)) return null;
+        const url = new URL(value, location.href);
+        return /^https?:$/.test(url.protocol) ? url.href : null;
+      };
+      const urls = new Set();
+      for (const media of card.querySelectorAll('img, video, audio, a[download]')) {
+        if (!visible(media)) continue;
+        const image = media.localName === 'img';
+        if (image && !media.closest(attachment)) continue;
+        const source = [
+          media.currentSrc, media.getAttribute('src'), media.getAttribute('data-src'),
+          ...Array.from(media.querySelectorAll('source[src]'), (node) => node.getAttribute('src')),
+          media.getAttribute('poster'), media.getAttribute('href'),
+        ].map(httpUrl).find(Boolean);
+        if (source) urls.add(source);
+      }
+      return [...urls];
+    };
+    const linkedIn = (href) => {
+      try {
+        const url = new URL(href, location.href);
+        if (!/^(www\.)?linkedin\.com$/.test(url.host)) return null;
+        url.search = '';
+        url.hash = '';
+        return url;
+      } catch {
+        return null;
+      }
+    };
+    const metric = (labels, pattern) => {
+      for (const label of labels) {
+        const match = inline(label)?.match(pattern);
+        if (match) return match[1];
+      }
+      return null;
+    };
+    const number = '([\\d][\\d,.]*(?:\\s?[KMB])?)';
+    const labeled = (label) => new RegExp('(?:^|\\b)' + number + '\\s+' + label + '\\b', 'i');
+
+    return [...root.querySelectorAll(selector)].filter((card) =>
+      visible(card) && !card.parentElement?.closest(selector)).map((card) => {
+      const links = [...card.querySelectorAll('a[href]')].filter(visible)
+        .map((link) => ({ link, url: linkedIn(link.href) })).filter(({ url }) => url);
+      const actor = card.querySelector('.update-components-actor, .feed-shared-actor');
+      const actorLinks = links.filter(({ link, url }) => (actor?.contains(link) || link.matches('[data-view-name="feed-actor"]')) && url.pathname.startsWith('/in/'));
+      const actorLink = actorLinks.find(({ link }) => content(link)) || actorLinks[0];
+      const author = inline(content(actor?.querySelector('.update-components-actor__title, .feed-shared-actor__title')) ||
+        content(actorLink?.link)?.split('•')[0] || actorLink?.link.getAttribute('aria-label'));
+      const header = content(card.querySelector('.update-components-header, .feed-shared-header, [data-view-name="feed-header"]'));
+      const otherActor = actorLink && actorLink.url.pathname.replace(/\/$/, '').toLowerCase() !== memberPath.toLowerCase();
+      const repost = /\breposted (this|it)\b/i.test(header || '');
+      const reaction = /\b(commented on|likes this|reacted to|celebrates this|supports this|loves this|finds this|is curious about this)\b/i.test(header || '');
+      const urnPattern = /^urn:li:(activity|ugcPost|share):\d+$/;
+      const analytics = links.find(({ url }) => url.pathname.startsWith('/analytics/post-summary/'));
+      const urn = card.getAttribute('data-urn') || [...card.querySelectorAll('[data-urn]')]
+        .map((node) => node.getAttribute('data-urn')).find((value) => urnPattern.test(value)) ||
+        analytics?.url.pathname.split('/')[3];
+      const postLink = links.find(({ url }) => /^\/(feed\/update\/urn:li:|posts\/)/.test(url.pathname));
+      const article = links.find(({ link, url }) => url.pathname.startsWith('/pulse/') && content(link)) ||
+        links.find(({ url }) => url.pathname.startsWith('/pulse/'));
+      const time = card.querySelector('time');
+      const date = card.querySelector('.update-components-actor__sub-description, .feed-shared-actor__sub-description');
+      const body = card.querySelector('.update-components-text, .feed-shared-update-v2__description, [data-test-id="main-feed-activity-card__commentary"], [data-view-name="feed-commentary"]');
+      const description = content(body);
+      const cardText = card.innerText;
+      const prefix = description ? cardText.split(description, 1)[0] : cardText.split(/Like\b/, 1)[0];
+      const relativeDate = prefix.split('\n').map((line) => line.trim())
+        .find((line) => /^\d+\s?(?:mo|[smhdwy])(?:\s+ago)?(?:\s*[•·]|\s*$)/i.test(line))?.split(/[•·]/)[0].trim();
+      // Reactions and comments in All activity can wrap somebody else's post.
+      // Their metrics belong to the original post, including for a bare repost.
+      const eligible = !reaction && (!otherActor || repost) && Boolean(urn || postLink || article || description);
+      const social = card.querySelector('.social-details-social-counts, [data-view-name="feed-social-counts"]');
+      const labels = [...card.querySelectorAll('button, a, [aria-label]')].filter(visible)
+        .flatMap((node) => [node.getAttribute('aria-label'), content(node)]);
+      labels.unshift(content(social));
+      const impressionLabel = cardText.split('\n').findLast((line) =>
+        new RegExp('^' + number + '\\s+(?:post )?impressions?$', 'i').test(line.trim()));
+      const badge = (name) => inline(content(card.querySelector('[data-view-name="' + name + '"]')))
+        ?.match(new RegExp('^' + number + '$', 'i'))?.[1] || null;
+      const ownMetrics = !otherActor;
+      const articleTitle = inline(content(article?.link));
+      const postUrl = urnPattern.test(urn) ? location.origin + '/feed/update/' + urn + '/' : postLink?.url.href;
+      const type = repost ? 'repost' : article && !description ? 'article' : 'post';
+      return {
+        key: urn || postUrl || article?.url.href || card.getAttribute('componentkey') || description || inline(cardText)?.slice(0, 120),
+        item: eligible ? {
+          type,
+          url: type === 'article' ? article.url.href : postUrl || article?.url.href || null,
+          author,
+          date: time?.getAttribute('datetime') || content(time) || inline(content(date)?.split('•')[0]) || relativeDate || null,
+          content: description,
+          articleTitle,
+          articleUrl: article?.url.href || null,
+          mediaUrls: mediaUrls(card),
+          impressions: ownMetrics ? metric([impressionLabel, ...labels], labeled('(?:post )?impressions?')) : null,
+          reactions: ownMetrics ? metric(labels, labeled('(?:total )?reactions?')) || badge('reaction-button') : null,
+          comments: ownMetrics ? metric(labels, labeled('comments?')) || badge('feed-comment-button') : null,
+          reposts: ownMetrics ? metric(labels, labeled('reposts?')) || badge('feed-share-button') : null,
+        } : null,
+      };
+    });
+  }, { selector: cardSelector, memberPath });
+}
+
+function appendedRows(previous, current) {
+  // Keep the same rows from being emitted when LinkedIn retains them after scrolling.
+  for (let overlap = Math.min(previous.length, current.length); overlap > 0; overlap -= 1) {
+    const tail = previous.slice(-overlap);
+    if (tail.every((row, index) => row.key === current[index].key)) return current.slice(overlap);
+  }
+  return current;
+}
+
+export async function scanActivity(page, url, { count = 10, pages = Infinity, articlesOnly = false } = {}) {
+  const source = activityUrl(url);
+  const result = { source, status: 'unavailable', pagesScanned: 0, items: [] };
+  const response = await page.goto(source, { waitUntil: 'domcontentloaded' });
+  if (restricted(page)) return { ...result, status: 'sign-in-required' };
+
+  const loaded = new URL(page.url());
+  const expected = new URL(source);
+  if (!response?.ok() || loaded.origin !== expected.origin ||
+      loaded.pathname.replace(/\/$/, '') !== expected.pathname.replace(/\/$/, '')) {
+    return { ...result, httpStatus: response?.status() ?? null };
+  }
+
+  const main = page.locator('main').first();
+  const modernFeed = main.locator('[role="list"][componentkey^="container-update-list"]').first();
+  const cards = main.locator(':is(' + cardSelector + '):visible').first();
+  const empty = main.getByText(emptyMessage).first();
+  const ready = await cards.or(empty).first().waitFor({ state: 'visible', timeout: 12000 })
+    .then(() => true, (error) => {
+      if (error.name !== 'TimeoutError') throw error;
+      return false;
+    });
+  if (restricted(page)) return { ...result, status: 'sign-in-required' };
+  if (!ready) return result;
+  if (await empty.isVisible() && !await cards.isVisible()) return { ...result, status: 'empty' };
+
+  const memberPath = expected.pathname.split('/recent-activity/')[0];
+  const deadline = Date.now() + 90000;
+  const capturedByKey = new Map();
+  const scrollToEnd = (retry = false) => main.evaluate(async (element, retryScroll) => {
+    const scrollable = element.scrollHeight > element.clientHeight && /auto|scroll/.test(getComputedStyle(element).overflowY)
+      ? element : document.scrollingElement;
+    if (retryScroll) {
+      scrollable.scrollTop -= scrollable.clientHeight;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+    scrollable.scrollTop = scrollable.scrollHeight;
+  }, retry);
+  let previous = [];
+  let current = await readCards(main, memberPath);
+  while (current.length) {
+    result.pagesScanned += 1;
+    for (const { key, item } of current) {
+      const captured = capturedByKey.get(key);
+      if (captured && item?.mediaUrls.length) {
+        captured.mediaUrls = [...new Set([...captured.mediaUrls, ...item.mediaUrls])];
+      }
+    }
+    for (const { key, item } of appendedRows(previous, current)) {
+      if (item && (!articlesOnly || item.articleUrl)) {
+        result.items.push(item);
+        capturedByKey.set(key, item);
+      }
+      if (result.items.length >= count) return { ...result, status: 'count-reached' };
+    }
+
+    if (result.pagesScanned >= pages) return { ...result, status: 'page-limit' };
+    if (Date.now() >= deadline) return { ...result, status: 'time-limit' };
+
+    const more = main.locator(moreSelector).filter({ hasText: /^\s*(show|load) more( results| activity| posts)?\s*$/i }).first();
+    const useButton = !await modernFeed.count() && await more.isVisible() && await more.isEnabled();
+    if (useButton) {
+      await more.click({ timeout: 3000 });
+    } else {
+      await scrollToEnd();
+    }
+
+    previous = current;
+    const retryAt = Date.now() + 1600;
+    const waitUntil = Math.min(deadline, Date.now() + 5000);
+    let retried = false;
+    do {
+      await page.waitForTimeout(350);
+      if (restricted(page)) return { ...result, status: 'sign-in-required' };
+      if (!await main.isVisible()) return { ...result, status: 'unavailable' };
+      current = await readCards(main, memberPath);
+      if (appendedRows(previous, current).length) break;
+      if (!useButton && !retried && Date.now() >= retryAt) {
+        await scrollToEnd(true);
+        retried = true;
+      }
+    } while (Date.now() < waitUntil);
+
+    if (!appendedRows(previous, current).length) {
+      return { ...result, status: Date.now() >= deadline ? 'time-limit' : 'no-more-loaded' };
+    }
+  }
+  return result;
+}
+
+function positiveInteger(value, option) {
+  const number = Number(value);
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(number) || number < 1) {
+    throw new Error(option + ' must be a positive integer.');
+  }
+  return number;
+}
+
+export async function saveActivityCsv(items, { directory = process.cwd(), output, date = new Date() } = {}) {
+  const year = String(date.getFullYear());
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  const destination = resolve(directory, output || join('linkedin', 'recent-activity', year, month + '-' + day + '.csv'));
+  const encode = (value) => {
+    const field = String(value ?? '');
+    return /[",\r\n]/.test(field) ? '"' + field.replaceAll('"', '""') + '"' : field;
+  };
+  const rows = items.map((item) => csvColumns.map((column) =>
+    encode(column === 'mediaUrls' ? JSON.stringify(item.mediaUrls ?? []) : item[column])).join(','));
+  const csv = [csvColumns.join(','), ...rows, ''].join('\r\n');
+  await mkdir(dirname(destination), { recursive: true });
+  const temporary = join(dirname(destination), '.linkedin-scan-' + randomUUID());
+  try {
+    await writeFile(temporary, csv, { flag: 'wx', mode: 0o600 });
+    await rename(temporary, destination);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+  return destination;
+}
+
+async function run(args) {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      count: { type: 'string', default: '10' },
+      pages: { type: 'string' },
+      'articles-only': { type: 'boolean' },
+      output: { type: 'string' },
+      login: { type: 'boolean' },
+      help: { type: 'boolean', short: 'h' },
+    },
+  });
+  if (values.help) {
+    console.log('Usage: npm run --silent activity -- [profile URL] [--count N] [--pages N] [--articles-only] [--output FILE] [--login]');
+    return;
+  }
+  if (positionals.length > 1) throw new Error('Provide at most one LinkedIn profile URL.');
+  const url = activityUrl(positionals[0] || defaultUrl);
+  const count = positiveInteger(values.count, '--count');
+  const pages = values.pages === undefined ? Infinity : positiveInteger(values.pages, '--pages');
+
+  await mkdir(profileDirectory, { recursive: true, mode: 0o700 });
+  if (values.login) {
+    const browser = spawn('google-chrome', [
+      '--user-data-dir=' + profileDirectory,
+      '--no-first-run',
+      '--disable-background-mode',
+      '--new-window',
+      origin + '/login',
+    ], { detached: true, stdio: 'ignore' });
+    await once(browser, 'spawn');
+    browser.unref();
+    console.error('Sign in directly in Chrome, then close the dedicated Chrome window before scanning.');
+    return;
+  }
+
+  const context = await chromium.launchPersistentContext(profileDirectory, {
+    channel: 'chrome',
+    headless: false,
+    locale: 'en-US',
+    ignoreDefaultArgs: ['--password-store=basic', '--use-mock-keychain'],
+  });
+  try {
+    const page = context.pages()[0] || await context.newPage();
+    const result = await scanActivity(page, url, { count, pages, articlesOnly: values['articles-only'] });
+    if (result.items.length || !['unavailable', 'sign-in-required'].includes(result.status)) {
+      const directory = process.env.npm_lifecycle_event === 'activity' ? process.env.INIT_CWD : process.cwd();
+      result.savedTo = await saveActivityCsv(result.items, { directory, output: values.output });
+    }
+    const { items, ...summary } = result;
+    console.log(JSON.stringify({ ...summary, count: items.length }, null, 2));
+    if (result.status === 'sign-in-required') {
+      console.error('Sign in first with npm run --silent activity -- --login');
+      process.exitCode = 2;
+    } else if (result.status === 'unavailable') {
+      process.exitCode = 1;
+    }
+  } finally {
+    await context.close();
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  run(process.argv.slice(2)).catch((error) => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}
