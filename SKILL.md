@@ -80,3 +80,23 @@ script puts it in `articleCoverUrl` and includes it in `mediaUrls`.
 
 If the scan stops before reaching the requested count, report the number it
 found and the stop reason from the status field.
+
+## Recover from unrecognized feed cards
+
+The scan report lists `unrecognizedCards` and sample `unrecognizedCardUrls`
+when keyed cards lack an author or recognizable caption or attachments. A
+scan whose keyed cards all fail this check exits with
+`unrecognized-feed-cards` and leaves the existing CSV in place.
+
+1. Scan again into a temporary CSV with `--output`. Compare the affected IDs
+   with the saved snapshot and open the matching rendered cards in the signed-in
+   activity page. Check whether LinkedIn actually displays the author, caption
+   and attachments. Treat a sign-in prompt as an account issue.
+2. If the fields are visible, inspect their markup and update
+   `scripts/recent-activity.mjs` with a fallback for the observed layout.
+   Prefer accessibility labels, profile links and stable attributes over
+   generated classes. Preserve working selectors and verify the author against
+   the profile link. Never infer ownership from a missing author field.
+3. Scan into a new temporary CSV and verify the affected IDs, authors, complete
+   captions and attachment types. Pass the verified snapshot to the caller.
+   Keep any item that still needs verification pending.

@@ -73,7 +73,7 @@ async function readCards(main, memberPath, revealDocumentKey = null) {
         const image = media.localName === 'img';
         const videoCover = image && media.matches('img[src*="/videocover-"], img[data-src*="/videocover-"]');
         // LinkedIn hides its cover image after the player starts using a blob URL.
-        if (!videoCover && (!visible(media) || (image && !media.closest(attachment)))) continue;
+        if (!videoCover && (!visible(media) || (image && !media.closest(attachment) && !media.matches(photoSelector)))) continue;
         const source = mediaSource(media);
         if (source) urls.add(source);
       }
@@ -109,7 +109,7 @@ async function readCards(main, memberPath, revealDocumentKey = null) {
     };
     const number = '([\\d][\\d,.]*(?:\\s?[KMB])?)';
     const labeled = (label) => new RegExp('(?:^|\\b)' + number + '\\s+' + label + '\\b', 'i');
-    const photoSelector = ':is([data-view-name="feed-update-image"] img, img[data-view-name="feed-update-image"], .update-components-image img, .feed-shared-image img):not(' + celebrationImage + ')';
+    const photoSelector = ':is([data-view-name="feed-update-image"] img, img[data-view-name="feed-update-image"], .update-components-image img, .feed-shared-image img, figure img[alt="View image" i]):not(' + celebrationImage + ')';
     const documentSelector = [
       '[data-view-name="feed-update-document"]',
       '[data-view-name="feed-document"]',
@@ -179,11 +179,18 @@ async function readCards(main, memberPath, revealDocumentKey = null) {
       visible(card) && !card.parentElement?.closest(selector)).map((card) => {
       const links = [...card.querySelectorAll('a[href]')].filter(visible)
         .map((link) => ({ link, url: linkedIn(link.href) })).filter(({ url }) => url);
+      const body = card.querySelector('.update-components-text, .feed-shared-update-v2__description, [data-test-id="main-feed-activity-card__commentary"], [data-view-name="feed-commentary"], [data-testid="expandable-text-box"]');
       const actor = card.querySelector('.update-components-actor, .feed-shared-actor');
       const actorLinks = links.filter(({ link, url }) => (actor?.contains(link) || link.matches('[data-view-name="feed-actor"]')) && url.pathname.startsWith('/in/'));
-      const actorLink = actorLinks.find(({ link }) => content(link)) || actorLinks[0];
+      // The newer cards expose the post author through the control menu and a profile link.
+      const postMenu = card.querySelector('button[aria-label^="Open control menu for post by " i]');
+      const menuAuthor = inline(postMenu?.getAttribute('aria-label')?.match(/^Open control menu for post by (.+)$/i)?.[1]);
+      const profileName = (link) => inline(content(link)?.split('•')[0]);
+      const actorLink = actorLinks.find(({ link }) => content(link)) || actorLinks[0] ||
+        (menuAuthor && links.find(({ link, url }) =>
+          url.pathname.startsWith('/in/') && !body?.contains(link) && profileName(link) === menuAuthor));
       const author = inline(content(actor?.querySelector('.update-components-actor__title, .feed-shared-actor__title')) ||
-        content(actorLink?.link)?.split('•')[0] || actorLink?.link.getAttribute('aria-label'));
+        profileName(actorLink?.link) || actorLink?.link.getAttribute('aria-label'));
       const header = content(card.querySelector('.update-components-header, .feed-shared-header, [data-view-name="feed-header"]'));
       const otherActor = actorLink && actorLink.url.pathname.replace(/\/$/, '').toLowerCase() !== memberPath.toLowerCase();
       const repost = /\breposted (this|it)\b/i.test(header || '');
@@ -200,7 +207,6 @@ async function readCards(main, memberPath, revealDocumentKey = null) {
         pulseLinks.find(({ link }) => content(link)) || pulseLinks[0];
       const time = card.querySelector('time');
       const date = card.querySelector('.update-components-actor__sub-description, .feed-shared-actor__sub-description');
-      const body = card.querySelector('.update-components-text, .feed-shared-update-v2__description, [data-test-id="main-feed-activity-card__commentary"], [data-view-name="feed-commentary"]');
       const rawDescription = content(body);
       const moreLabel = /^(?:…|\.\.\.)\s*(?:see\s+)?more$/i;
       const hasMoreButton = body && [...body.querySelectorAll('button, [role="button"]')]
@@ -533,7 +539,18 @@ async function run(args) {
       await page.route(/^https:\/\/[^/]+\.licdn\.com(?:.*\/playlist\/vid\/|\/.*mp4-|\/.*\.mp4(?:\?|$))/, route => route.abort());
     }
     const result = await scanActivity(page, url, { all, since, count, pages, articlesOnly: values['articles-only'], untilCarousel });
-    if (result.items.length || !['unavailable', 'sign-in-required', 'browser-crashed'].includes(result.status)) {
+    const keyed = result.items.filter(({ url }) => /(?:activity|ugcPost|share)[-:]\d{19}/.test(url || ''));
+    const unrecognized = keyed.filter(({ author, content, articleUrl, formats }) =>
+      !author || (!content && !articleUrl && !formats.length));
+    if (unrecognized.length) {
+      result.unrecognizedCards = unrecognized.length;
+      result.unrecognizedCardUrls = unrecognized.slice(0, 5).map(({ url }) => url);
+      if (unrecognized.length === keyed.length && ['page-limit', 'count-reached', 'no-more-loaded'].includes(result.status)) {
+        result.status = 'unrecognized-feed-cards';
+      }
+    }
+    if (result.status !== 'unrecognized-feed-cards' &&
+      (result.items.length || !['unavailable', 'sign-in-required', 'browser-crashed'].includes(result.status))) {
       const directory = process.env.npm_lifecycle_event === 'activity' ? process.env.INIT_CWD : process.cwd();
       result.savedTo = await saveActivityCsv(result.items, { directory, output: values.output });
     }
@@ -542,7 +559,7 @@ async function run(args) {
     if (result.status === 'sign-in-required') {
       console.error('Sign in first with npm run --silent activity -- --login');
       process.exitCode = 2;
-    } else if (['unavailable', 'browser-crashed'].includes(result.status)) {
+    } else if (['unavailable', 'browser-crashed', 'unrecognized-feed-cards'].includes(result.status)) {
       process.exitCode = 1;
     }
   } finally {
