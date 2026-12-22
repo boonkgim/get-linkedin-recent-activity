@@ -1,6 +1,8 @@
-# Get your LinkedIn post stats with AI
+# Get LinkedIn Recent Activity
 
-Compare impressions and see which posts started the most conversations. Your AI agent can collect the stats LinkedIn shows in your activity feed and save them in one spreadsheet.
+## What is this?
+
+Get LinkedIn Recent Activity is a skill for AI agents such as Claude Code and Codex. It reads your LinkedIn activity feed and saves your post links and visible statistics in a CSV file you can open in Excel or Google Sheets.
 
 ## Copy this into Claude Code or Codex
 
