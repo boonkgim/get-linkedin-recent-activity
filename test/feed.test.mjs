@@ -190,6 +190,27 @@ test('an ordinary scan with no owner link or recognised statistics asks for repa
   assert.deepEqual(report.recovery.examples[0].missing, ['visible-statistics']);
 });
 
+test('discover the sidebar self-profile without a Me button and ignore feed actors', async () => {
+  const page = await browser.newPage();
+  const html = `
+    <nav>Home Messaging</nav>
+    <aside>
+      <a data-view-name="identity-self-profile" href="/in/sample-user/">Avatar</a>
+      <a data-view-name="identity-self-profile" href="/in/sample-user/">Sample User</a>
+      <a data-view-name="identity-self-profile" href="/in/sample-user/">Example Company</a>
+    </aside>
+    <main role="feed">
+      <article><a data-view-name="feed-actor" href="/in/another-user/">Another User</a></article>
+      <article><a data-view-name="feed-actor" href="/in/third-user/">Third User</a></article>
+    </main>`;
+  try {
+    await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: html }));
+    assert.deepEqual(await discoverProfile(page), { status: 'found', url: activityUrl(profile) });
+  } finally {
+    await page.close();
+  }
+});
+
 test('discover only an unambiguous self-profile and strip tracking parameters', async () => {
   const page = await browser.newPage();
   const self = '<a data-view-name="identity-module-actor-link" href="/in/sample-user/?src=test">Me</a>';

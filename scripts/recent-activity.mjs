@@ -81,6 +81,7 @@ async function selfLinks(locator) {
 }
 
 const accountLinkSelector = [
+  'a[data-view-name="identity-self-profile"][href]',
   'a[data-view-name="identity-module-actor-link"][href]',
   '.feed-identity-module a[href*="/in/"]',
   '.profile-card-member-details a[href*="/in/"]',
