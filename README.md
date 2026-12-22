@@ -6,6 +6,15 @@ A free skill for Claude Code and Codex that collects your LinkedIn posts and the
 
 Want to know which posts got people talking? Ask your AI agent to find the ones with the most comments and give you a link to each one. You can go straight to the conversations worth revisiting.
 
+## Why use a skill if I can just ask Claude Code?
+
+You can ask Claude Code directly. It might write a script of its own or browse LinkedIn one screen at a time. This skill gives it a tested browser automation script it can reuse every time you ask.
+
+- **Speed and cost.** The script scrolls, reads the numbers and writes the spreadsheet. Compared with having the AI inspect each screen and decide what to do next, that can finish faster and use fewer AI tokens. If you pay by usage, it can cost less.
+- **Accuracy.** The script checks the first batch for missing data and uses post IDs to avoid counting the same post twice. When LinkedIn shows “1.2K”, it keeps that label and leaves the exact count blank.
+
+If LinkedIn changes the layout and those checks fail, your agent can inspect the page, repair the script and test it on a small sample. You can then use the same prompt again.
+
 ## What you get
 
 Each run saves a new, dated CSV file with one row per post. You can open it in Excel or Google Sheets.
@@ -50,7 +59,7 @@ Install this skill and get my LinkedIn stats.
 https://github.com/boonkgim/get-linkedin-recent-activity
 ```
 
-If Chrome asks you to sign in, do it yourself, close that window and tell your agent you’re ready. Keep your password and verification codes private. If the skill can’t identify your profile, paste your LinkedIn profile link when asked.
+If Chrome asks you to sign in, do it yourself, close that window and tell your agent you’re ready. Keep your password and verification codes private. The skill looks for your profile on the LinkedIn home page and in the **Me** menu. If it still needs your link, choose **Me → View profile** and copy the address from Chrome.
 
 ## How to use
 

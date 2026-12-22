@@ -57,38 +57,91 @@ function restricted(page) {
   return blockedPath.test(new URL(page.url()).pathname);
 }
 
-// Only use self-profile controls. Links in posts and recommendations can
-// belong to anyone, even if there is only one profile link on the page.
-export async function discoverProfile(page) {
-  const response = await page.goto(origin + '/feed/', { waitUntil: 'domcontentloaded' });
-  const signIn = page.locator('input[type=password]:visible, form[action*="login"] input:visible, iframe[src*="captcha"]:visible').first();
-  const links = page.locator([
-    'a[data-view-name="identity-module-actor-link"][href]:visible',
-    '.feed-identity-module a[href*="/in/"]:visible',
-    '.profile-card-member-details a[href*="/in/"]:visible',
-    'nav a[aria-label="View my profile" i][href]:visible',
-  ].join(','));
-  if (restricted(page)) return { status: 'sign-in-required' };
-  if (!response?.ok()) return { status: 'unavailable' };
-  await links.or(signIn).first().waitFor({ state: 'visible', timeout: 6000 }).catch(error => {
-    if (error.name !== 'TimeoutError') throw error;
-  });
-  if (restricted(page) || await signIn.isVisible()) return { status: 'sign-in-required' };
-  const current = new URL(page.url());
-  if (current.origin !== origin || !/^\/feed\/?$/.test(current.pathname)) return { status: 'unavailable' };
-  const urls = await links.evaluateAll(nodes => nodes
-    .filter(node => !node.closest('article, [data-urn], [data-view-name="feed-commentary"]'))
+function linkedinPage(page) {
+  const url = new URL(page.url());
+  return url.origin === origin || url.origin === 'https://linkedin.com';
+}
+
+// Never infer the account from the first member link, a post, or a suggestion.
+async function selfLinks(locator) {
+  const hrefs = await locator.evaluateAll(nodes => nodes
+    .filter(node => !node.closest('article, [data-urn], [data-view-name="feed-commentary"], [role="feed"]'))
     .map(node => node.href));
   const candidates = new Set();
-  for (const href of urls) {
+  for (const href of hrefs) {
     try {
-      candidates.add(activityUrl(href));
+      const url = activityUrl(href);
+      if (url !== origin + '/in/me/recent-activity/all/') candidates.add(url);
     } catch {
       // Ignore non-member links.
     }
   }
-  if (candidates.size !== 1) return { status: 'profile-required' };
-  return { status: 'found', url: [...candidates][0] };
+  return candidates;
+}
+
+const accountLinkSelector = [
+  'a[data-view-name="identity-module-actor-link"][href]',
+  '.feed-identity-module a[href*="/in/"]',
+  '.profile-card-member-details a[href*="/in/"]',
+  'a.profile-card-member-details[href*="/in/"]',
+  'a[data-view-name="nav-settings__view-profile"]',
+  'nav a[aria-label="View my profile" i][href]',
+].map(selector => selector + ':visible').join(',');
+
+async function readAccount(page, timeout) {
+  const login = page.locator('input[type=password]:visible, form[action*="login"] input:visible, iframe[src*="captcha"]:visible').first();
+  const links = page.locator(accountLinkSelector);
+  const nav = page.locator('header, nav, [role="navigation"]');
+  const me = nav.getByRole('button', { name: /^Me(?:\s|$)/i }).or(
+    nav.locator('button.global-nav__primary-link-me-menu-trigger:visible, button[data-view-name="nav-settings"]:visible')
+  );
+  const menuLinks = page.locator('header, nav, [role="navigation"], .global-nav__me').getByRole(
+    'link', { name: /^View (?:my )?profile$/i });
+  const accountMenu = page.getByRole('menu').getByRole('link', { name: /^View (?:my )?profile$/i });
+  const deadline = Date.now() + timeout;
+  let opened = false;
+  do {
+    if (!linkedinPage(page)) return { status: 'unavailable', reason: 'unexpected-origin' };
+    if (restricted(page) || await login.isVisible()) return { status: 'sign-in-required' };
+    const candidates = await selfLinks(opened ? links.or(menuLinks).or(accountMenu) : links.or(menuLinks));
+    if (candidates.size > 1) return { status: 'profile-required', reason: 'ambiguous-self-links' };
+    if (candidates.size === 1) return { status: 'found', url: [...candidates][0] };
+    if (!opened && await me.count() === 1 && await me.isVisible() && await me.getAttribute('aria-expanded') !== 'true') {
+      opened = true;
+      await me.click({ timeout: 1500 }).catch(error => {
+        if (error.name !== 'TimeoutError') throw error;
+      });
+    }
+    if (Date.now() >= deadline) break;
+    await page.waitForTimeout(250);
+  } while (true);
+  return { status: 'profile-required', reason: 'no-self-link' };
+}
+
+export async function discoverProfile(page, { restored = false } = {}) {
+  // A restored signed-in tab can already contain the account control.
+  if (restored && linkedinPage(page) && !restricted(page)) {
+    const existing = await readAccount(page, 1500);
+    if (existing.reason !== 'no-self-link') return existing;
+  }
+  let response;
+  try {
+    response = await page.goto(origin + '/feed/', { waitUntil: 'domcontentloaded' });
+  } catch (error) {
+    if (page.isClosed()) throw error;
+    if (restricted(page)) return { status: 'sign-in-required' };
+    return { status: 'unavailable', reason: error.name === 'TimeoutError' ? 'home-timeout' : 'home-navigation-failed' };
+  }
+  if (restricted(page) || response?.status() === 401) return { status: 'sign-in-required' };
+  if (response && !response.ok()) {
+    const httpStatus = response.status();
+    return { status: 'unavailable', httpStatus,
+      reason: [403, 429, 999].includes(httpStatus) ? 'access-restricted' : 'home-http-error' };
+  }
+  // Sign-in can finish on a different LinkedIn route. Require evidence of
+  // the user's own profile rather than an exact home URL.
+  if (!linkedinPage(page)) return { status: 'unavailable', reason: 'unexpected-origin' };
+  return readAccount(page, 8000);
 }
 
 export function mostCommented(items) {
@@ -717,13 +770,15 @@ async function run(args) {
     ignoreDefaultArgs: ['--password-store=basic', '--use-mock-keychain'],
   });
   try {
-    const page = context.pages()[0] || await context.newPage();
+    const tabs = context.pages();
+    const page = (!url && tabs.find(tab => linkedinPage(tab) && !restricted(tab))) ||
+      tabs.find(tab => tab.url() === 'about:blank') || await context.newPage();
     if (all || since) {
       // The activity report reads media links and covers without playing videos.
       await page.route(/^https:\/\/[^/]+\.licdn\.com(?:.*\/playlist\/vid\/|\/.*mp4-|\/.*\.mp4(?:\?|$))/, route => route.abort());
     }
     if (!url) {
-      const discovery = await discoverProfile(page);
+      const discovery = await discoverProfile(page, { restored: tabs.includes(page) });
       if (discovery.status !== 'found') {
         console.log(JSON.stringify(discovery));
         process.exitCode = discovery.status === 'sign-in-required' ? 2 : 1;

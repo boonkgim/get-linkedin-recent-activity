@@ -215,3 +215,57 @@ test('rank only exact comment counts on authored posts without changing CSV orde
   assert.deepEqual(mostCommented(rows.slice(0, 4)), [{ postUrl: 'post-1', comments: 0 }]);
   assert.equal(rows[0].comments, null);
 });
+
+test('read a restored home page directly without requesting the feed again', async () => {
+  const page = await browser.newPage();
+  const requests = [];
+  try {
+    await page.route('**/*', route => {
+      requests.push(route.request().url());
+      return route.fulfill({contentType: 'text/html', body:
+        '<a class="profile-card-member-details" href="/in/sample-user/">Me</a>'});
+    });
+    await page.goto('https://www.linkedin.com/');
+    assert.deepEqual(await discoverProfile(page, {restored:true}), {status:'found',url:activityUrl(profile)});
+    assert.deepEqual(requests, ['https://www.linkedin.com/']);
+  } finally {
+    await page.close();
+  }
+});
+
+test('follow a home redirect and read the delayed Me menu without navigating to a profile', async () => {
+  const page = await browser.newPage();
+  const requests = [];
+  try {
+    await page.route('**/*', route => {
+      const path = new URL(route.request().url()).pathname;
+      requests.push(path);
+      return route.fulfill({contentType:'text/html', body:
+        '<script>history.replaceState({}, "", "/")</script>' +
+        '<main><article><a href="/in/unrelated/">View profile</a></article></main>' +
+        '<nav><button onclick="setTimeout(()=>document.querySelector(\'aside\').hidden=false,100)">Me</button></nav>' +
+        '<aside role="menu" hidden><a href="/in/sample-user/?trackingId=x">View profile</a></aside>'});
+    });
+    assert.deepEqual(await discoverProfile(page), {status:'found',url:activityUrl(profile)});
+    assert.deepEqual(requests, ['/feed/']);
+  } finally {
+    await page.close();
+  }
+});
+
+test('separate access limits, sign-in, foreign origins and connection failures', async () => {
+  const page = await browser.newPage();
+  try {
+    let action = route => route.fulfill({status:429, contentType:'text/html', body:'Limited'});
+    await page.route('**/*', route => action(route));
+    assert.deepEqual(await discoverProfile(page), {status:'unavailable',reason:'access-restricted',httpStatus:429});
+    action = route => route.fulfill({status:401, contentType:'text/html', body:'Login required'});
+    assert.equal((await discoverProfile(page)).status, 'sign-in-required');
+    const foreign = {goto: async () => ({ok: () => true, status: () => 200}), url: () => 'https://example.org/'};
+    assert.equal((await discoverProfile(foreign)).reason, 'unexpected-origin');
+    action = route => route.abort('connectionfailed');
+    assert.equal((await discoverProfile(page)).reason, 'home-navigation-failed');
+  } finally {
+    await page.close();
+  }
+});
