@@ -17,7 +17,13 @@ Ask me for my LinkedIn profile link and open Chrome so I can sign in.
 
 Sign in to LinkedIn yourself. Keep your password and verification codes private. Once your feed appears, close that Chrome window and tell your agent you’re ready.
 
-## What you’ll get
+## How it works
+
+Tell your agent which posts you want to review. For example, you can ask for five recent posts or all the posts you wrote that LinkedIn still shows.
+
+Your agent opens your activity feed in Chrome and reads the numbers shown under each post. When you ask for your own posts, it looks for your analytics link to identify them. It skips reposts and comments you left elsewhere, counts each post once and leaves individual analytics pages unopened.
+
+## What you get
 
 Each time you run the skill, it saves a new, timestamped CSV file on your computer. Open it in Excel or Google Sheets to see one row per post.
 
