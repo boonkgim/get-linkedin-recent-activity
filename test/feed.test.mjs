@@ -49,7 +49,7 @@ test('abbreviations stay in evidence, missing stays blank, exact counts survive'
     '<div>1,897 impressions</div><div>20 video views</div><div>3 saves</div><div>0 sends</div>' +
     '<button aria-label="Comment">34</button><button aria-label="Reaction button">1.2K</button>'));
   assert.deepEqual([row.impressions, row.views, row.saves, row.sends, row.comments, row.reposts, row.reactions],
-    ['1897', '20', '3', '0', '34', null, null]);
+    ['1897', '20', '3', '0', '34', null, '1200']);
   assert.ok(row.statsLabels.some(label => label.includes('1.2K')));
 });
 
@@ -208,7 +208,7 @@ test('discover only an unambiguous self-profile and strip tracking parameters', 
   }
 });
 
-test('rank only exact comment counts on authored posts without changing CSV order', () => {
+test('rank normalised comment counts on authored posts without changing CSV order', () => {
   const rows = [null, '0', '1.2K', '', '7', '34', '15', '2', '8', '100'].map((comments, i) =>
     ({ comments, postUrl: 'post-' + i, analyticsUrl: i === 9 ? null : 'analytics-' + i }));
   assert.deepEqual(mostCommented(rows).map(row => row.comments), [34, 15, 8, 7, 2]);
@@ -268,4 +268,42 @@ test('separate access limits, sign-in, foreign origins and connection failures',
   } finally {
     await page.close();
   }
+});
+
+test('expand all seven abbreviated metrics and preserve precision in CSV and ranking', async () => {
+  const { items } = await scan(card(id, link(id) +
+    '<div>1.2k impressions</div><button aria-label="Reaction button">15K</button>' +
+    '<button data-view-name="feed-comment-button">2.3M</button><div>1.05 K reposts</div>' +
+    '<div>3B video views</div><div>4.01K saves</div><div>1.001K sends</div>'));
+  const expected = {
+    impressions: ['1.2k', '1200'], reactions: ['15K', '15000'], comments: ['2.3M', '2300000'],
+    reposts: ['1.05 K', '1050'], views: ['3B', '3000000000'], saves: ['4.01K', '4010'], sends: ['1.001K', '1001'],
+  };
+  const directory = await mkdtemp(join(tmpdir(), 'counts-'));
+  try {
+    const csv = await readFile(await saveActivityCsv(items, {directory}), 'utf8');
+    const [header, row] = csv.split('\r\n').map(line => line.split(','));
+    for (const [field, [label, value]] of Object.entries(expected)) {
+      assert.equal(row[header.indexOf(field)], value, field);
+      assert.equal(row[header.indexOf(field + 'Label')], label);
+      assert.equal(row[header.indexOf(field + 'Approximate')], 'true');
+    }
+    const [top] = mostCommented(items);
+    assert.equal(top.comments, 2300000);
+    assert.equal(top.commentsApproximate, true);
+    assert.equal(top.commentsLabel, '2.3M');
+  } finally {
+    await rm(directory, { recursive: true });
+  }
+});
+
+test('exact counts take priority, and unavailable counts differ from zero', async () => {
+  const { items: [row] } = await scan(card(id, link(id) +
+    '<div>1.2K impressions</div><button aria-label="1,231 impressions">Analytics</button>' +
+    '<button aria-label="1,489 comments">1.5K</button><div>0 sends</div><div>1.2.3K saves</div>'));
+  assert.deepEqual([row.impressions, row.impressionsLabel, row.impressionsApproximate], ['1231','1,231',false]);
+  assert.deepEqual([row.comments, row.commentsApproximate], ['1489',false]);
+  assert.deepEqual([row.sends, row.sendsApproximate], ['0',false]);
+  assert.deepEqual([row.saves, row.savesApproximate, row.reposts], [null,null,null]);
+  assert.ok(row.statsLabels.includes('1.2K impressions'));
 });

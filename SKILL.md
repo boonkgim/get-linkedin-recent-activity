@@ -17,7 +17,7 @@ description: Use for “Get my LinkedIn stats”, exporting my LinkedIn posts to
 When asked to install this skill, handle setup in the user's project. Check for
 an existing installation first. For Claude Code use
 `.claude/skills/get-linkedin-recent-activity`. For Codex use
-`.agents/skills/get-linkedin-recent-activity`. Respect existing symlinks.
+`.agents/skills/get-linkedin-recent-activity`. Respect existing symlinks. For other agents, use their configured skill directory if known. Do not assume a Claude Code or Codex path.
 If absent, clone `https://github.com/boonkgim/get-linkedin-recent-activity.git`
 into the appropriate directory or extract the repository ZIP there.
 
@@ -27,7 +27,7 @@ in this session. Keep credentials and verification codes out of chat.
 
 ## Collect statistics
 
-From the user's working directory run the following command, substituting the installed skill's absolute path. It selects `--all --authored-only`, saves a timestamped CSV and computes up to five posts with the most exact comment counts.
+From the user's working directory run the following command, substituting the installed skill's absolute path. It selects `--all --authored-only`, saves a timestamped CSV and computes up to five posts with the highest recorded comment counts.
 
 ```sh
 npm --prefix /path/to/get-linkedin-recent-activity run --silent stats
@@ -39,7 +39,7 @@ Use only the signed-in user's own profile. Prefer a URL the user supplied for th
 - On `profile-required` with `no-self-link`, inspect the dedicated browser's signed-in home page using the browser recovery procedure. Check the account card and Me → View profile. If a unique self link is visible, use its destination for the original request and repair the missed selector with a fixture. If still unavailable or ambiguous, ask only for the user's public profile URL.
 - On `unavailable`, report the reason and HTTP status if present. A network failure, unexpected redirect or restricted page does not establish that the user forgot to sign in. Stop on restrictions or verification. Never try another route to evade them. Do not ask for a profile URL to fix a network failure. Do not terminate unrelated Chrome processes.
 - If extraction fails or the first-page check signals a layout change, start [browser recovery](#browser-recovery) immediately.
-- Return the saved file link, number of unique posts and stopping reason. For the default stats request, show `mostCommented` with public post links and numeric comment counts. Use the CSV for short titles if useful. Omit unknown counts and explain if none are available. Respect any different ranking or output requested. Never open individual analytics pages.
+- Return the saved file link, number of unique posts and stopping reason. For the default stats request, show `mostCommented` with public post links and numeric comment counts. Use the CSV for short titles if useful. Mark approximate counts with “about” or ≈, including in rankings and totals based on estimates. Omit unknown counts and explain if none are available. Respect any different ranking or output requested. Never open individual analytics pages.
 
 ## Other activity requests
 
@@ -77,8 +77,12 @@ The CSV keeps activity IDs as strings, owner analytics and post links,
 `displayedDate`, `dateSource`, visible text and attachments. Keep estimated
 dates separate from verified dates. Use `postUrl` for the post and
 `articleUrl` for an attached article. Impressions, reactions, comments,
-reposts, views, saves and sends are exact counts when visible. Leave missing
-and abbreviated values blank and inspect `statsLabels` for raw evidence.
+reposts, views, saves and sends use sortable numbers. K, M and B expand to
+thousands, millions and billions. For example, 1.2K impressions gives
+`impressions=1200`, `impressionsLabel=1.2K` and `impressionsApproximate=true`.
+Prefer exact counts when available. Their flag is false. Missing values stay
+blank. Preserve `statsLabels` as evidence and avoid claiming a precise
+ordering when estimates are close.
 Report `capturedAt`, `pagesScanned`, `scrolls`, `savedCount` and `stopReason`.
 The `mediaUrls` column holds a JSON array of
 HTTP(S) URLs from each rendered card, with `[]` when none are exposed. A video

@@ -2,16 +2,18 @@
 
 ## What is this?
 
-A free skill for Claude Code and Codex that collects your LinkedIn posts and their visible stats in one spreadsheet.
+A free skill for AI agents that exports your LinkedIn posts and their visible stats to a CSV spreadsheet.
+
+This guide covers **Claude Code** and **Codex**. If you use **OpenClaw** or **Hermes Agent**, your agent needs to run local commands, open Google Chrome and save files on your computer. Those two setups haven’t been tested yet.
 
 Want to know which posts got people talking? Ask your AI agent to find the ones with the most comments and give you a link to each one. You can go straight to the conversations worth revisiting.
 
-## Why use a skill if I can just ask Claude Code?
+## Why use a skill if I can just ask my AI agent?
 
-You can ask Claude Code directly. It might write a script of its own or browse LinkedIn one screen at a time. This skill gives it a tested browser automation script it can reuse every time you ask.
+You can ask your agent directly. It might write a script of its own or browse LinkedIn one screen at a time. This skill gives it a tested browser automation script it can reuse every time you ask.
 
 - **Speed and cost.** The script scrolls, reads the numbers and writes the spreadsheet. Compared with having the AI inspect each screen and decide what to do next, that can finish faster and use fewer AI tokens. If you pay by usage, it can cost less.
-- **Accuracy.** The script checks the first batch for missing data and uses post IDs to avoid counting the same post twice. When LinkedIn shows “1.2K”, it keeps that label and leaves the exact count blank.
+- **Accuracy.** The script checks the first batch for missing data and uses post IDs to avoid counting the same post twice. It uses exact counts when available and flags estimates.
 
 If LinkedIn changes the layout and those checks fail, your agent can inspect the page, repair the script and test it on a small sample. You can then use the same prompt again.
 
@@ -32,7 +34,7 @@ Each run saves a new, dated CSV file with one row per post. You can open it in E
 | Media | Links to images, videos and thumbnails when available |
 | Optional detail | All visible text on the feed card, including button labels and counts, if requested |
 
-LinkedIn may show different details for each post. A blank count means the exact number was unavailable.
+You can sort every metric as a number. For example, the spreadsheet saves “1.2K” as **1200**, keeps the original label and marks the count as approximate. A blank means no usable count was available.
 
 | Export details | What the skill records |
 | --- | --- |
@@ -81,7 +83,7 @@ No. Your agent handles setup and runs the skill. You’ll need Google Chrome and
 
 **Is it free?**
 
-The skill is free under the [MIT licence](LICENSE). Your usual Claude Code or Codex charges may apply.
+The skill is free under the [MIT licence](LICENSE). Your AI provider’s usual charges may apply.
 
 **Where does my data go?**
 
@@ -91,9 +93,17 @@ The skill saves the CSV and a separate Chrome sign-in profile on your computer. 
 
 LinkedIn may show only part of your history. The skill can also miss posts without a visible owner analytics link. Your agent tells you how many posts it found and why it stopped.
 
-**Why are some counts blank?**
+**How do I tell an estimate from an exact count?**
 
-A blank means the exact number was unavailable. For example, if LinkedIn shows “1.2K”, the skill keeps that label and leaves the exact count blank.
+Look at the label and the approximation flag for that metric. The same rule applies to all seven counts.
+
+| impressions | impressionsLabel | impressionsApproximate |
+| ---: | --- | --- |
+| 987 | 987 | false |
+| 1200 | 1.2K | true |
+| 2300000 | 2.3M | true |
+
+If LinkedIn shows both an exact number and an abbreviation, the skill uses the exact number. Missing counts stay blank. A zero means LinkedIn displayed zero.
 
 **What if LinkedIn changes its layout?**
 

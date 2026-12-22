@@ -38,7 +38,8 @@ const metrics = ['impressions', 'reactions', 'comments', 'reposts', 'views', 'sa
 const csvColumns = [
   'type', 'formats', 'url', 'author', 'date', 'content', 'articleTitle', 'articleUrl', 'articleCoverUrl',
   'documentTitle', 'documentPages', 'documentCoverUrl', 'mediaUrls',
-  ...metrics, 'activityId', 'analyticsUrl', 'postUrl', 'displayedDate', 'dateSource', 'statsLabels',
+  ...metrics, ...metrics.flatMap(field => [field + 'Label', field + 'Approximate']),
+  'activityId', 'analyticsUrl', 'postUrl', 'displayedDate', 'dateSource', 'statsLabels',
   'rank', 'capturedAt', 'source', 'authoredOnly', 'requestedCount', 'requestedCountReached',
   'savedCount', 'pagesScanned', 'scrolls', 'stopReason', 'fullHistoryVerified',
 ];
@@ -148,7 +149,10 @@ export function mostCommented(items) {
   return items.filter(row => row.analyticsUrl && row.postUrl && /^\d+$/.test(row.comments))
     .sort((a, b) => Number(b.comments) - Number(a.comments))
     .slice(0, 5)
-    .map(({ postUrl, comments }) => ({ postUrl, comments: Number(comments) }));
+    .map(({ postUrl, comments, commentsApproximate, commentsLabel }) => ({
+      postUrl, comments: Number(comments),
+      ...(commentsApproximate ? { commentsApproximate, commentsLabel } : {}),
+    }));
 }
 
 async function readCards(main, memberPath, revealDocumentKey = null) {
@@ -208,16 +212,6 @@ async function readCards(main, memberPath, revealDocumentKey = null) {
         matchesArticle(image.closest('a[href]')) ||
         [...(image.closest(legacy)?.querySelectorAll('a[href]') ?? [])].some(matchesArticle))
         .map(mediaSource).find(Boolean) || null;
-    };
-    const metric = (labels, pattern) => {
-      for (const label of labels) {
-        const match = inline(label)?.match(pattern);
-        if (match) {
-          const value = match[1].replaceAll(',', '');
-          if (/^\d+$/.test(value)) return value;
-        }
-      }
-      return null;
     };
     const number = '([\\d][\\d,.]*(?:\\s?[KMB])?)';
     const labeled = (label) => new RegExp('(?:^|\\b)' + number + '\\s+' + label + '\\b', 'i');
@@ -346,13 +340,6 @@ async function readCards(main, memberPath, revealDocumentKey = null) {
       const impressionLabel = outsideBody.split('\n').findLast((line) =>
         new RegExp('^' + number + '\\s+(?:post )?impressions?$', 'i').test(line.trim()));
       const statsLabels = new Set();
-      const badge = (name) => {
-        const value = inline(content(card.querySelector('[data-view-name="' + name + '"]')));
-        if (!value) return null;
-        if (/^[\d,]+$/.test(value)) return value.replaceAll(',', '');
-        if (/^[\d,.]+\s*[KMB]$/i.test(value)) statsLabels.add(value + ' [' + name + ']');
-        return null;
-      };
       const ownMetrics = !otherActor && !repost;
       const displayedDate = content(time) || inline(content(date)?.split('•')[0]) || relativeDate || null;
       const evidence = /^[\d,.]+\s*[KMB]?\s+(?:(?:post|video|profile|total)\s+)?(?:impressions?|reactions?|comments?|reposts?|views?|saves?|sends?|clicks?|members reached|followers gained)\b/i;
@@ -369,7 +356,51 @@ async function readCards(main, memberPath, revealDocumentKey = null) {
           labels.push(value + ' ' + name.split(' ')[0]);
         }
       }
-      const extra = (label) => ownMetrics ? metric([...statsLabels], new RegExp('^' + number + '\\s+' + label + '$', 'i')) : null;
+      // Keep the displayed token paired with the count and its precision.
+      // Prefer exact accessible labels over rounded text on the same card.
+      const counts = {};
+      const collectCount = (field, name, badge, sources = labels) => {
+        const candidates = [];
+        if (ownMetrics) {
+          const pattern = labeled(name);
+          const standalone = new RegExp('^' + number + '\\s+' + name + '$', 'i');
+          for (const label of sources) {
+            const match = inline(label)?.match(pattern);
+            if (match) candidates.push(match[1]);
+          }
+          for (const label of statsLabels) {
+            const match = label.match(standalone);
+            if (match) candidates.push(match[1]);
+          }
+          if (badge) {
+            const value = inline(content(card.querySelector('[data-view-name="' + badge + '"]')));
+            if (value) candidates.push(value);
+          }
+        }
+        let selected = null;
+        for (const token of candidates) {
+          const match = token.match(/^(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?\s*([KMB])?$/i);
+          if (!match) continue;
+          const [, whole, fraction = '', unit] = match;
+          const places = unit ? { K: 3, M: 6, B: 9 }[unit.toUpperCase()] : 0;
+          if (fraction.length > places) continue;
+          const value = Number(whole.replaceAll(',', '') + fraction.padEnd(places, '0'));
+          if (!Number.isSafeInteger(value)) continue;
+          if (unit) statsLabels.add(token + ' ' + field);
+          if (!selected || !unit) selected = { value: String(value), token, approximate: Boolean(unit) };
+          if (!unit) break;
+        }
+        counts[field] = selected?.value ?? null;
+        counts[field + 'Label'] = selected?.token ?? null;
+        counts[field + 'Approximate'] = selected?.approximate ?? null;
+      };
+      collectCount('impressions', '(?:post )?impressions?', null, [impressionLabel, ...labels]);
+      collectCount('reactions', '(?:total )?reactions?', 'reaction-button');
+      collectCount('comments', 'comments?', 'feed-comment-button');
+      collectCount('reposts', 'reposts?', 'feed-share-button');
+      collectCount('views', '(?:video )?views?', null, []);
+      collectCount('saves', 'saves?', null, []);
+      collectCount('sends', 'sends?', null, []);
       const articleTitle = inline(content(article?.link));
       const articleCoverUrl = articleCover(card, article);
       const attachments = mediaUrls(card);
@@ -395,9 +426,7 @@ async function readCards(main, memberPath, revealDocumentKey = null) {
           postUrl,
           analyticsUrl: ownMetrics ? analytics?.url.href || null : null,
           displayedDate,
-          views: extra('(?:video )?views?'),
-          saves: extra('saves?'),
-          sends: extra('sends?'),
+          ...counts,
           ...metadata,
           url: type === 'article' ? article.url.href : postUrl || article?.url.href || null,
           author,
@@ -408,10 +437,6 @@ async function readCards(main, memberPath, revealDocumentKey = null) {
           articleUrl: article?.url.href || null,
           articleCoverUrl,
           mediaUrls: attachments,
-          impressions: ownMetrics ? metric([impressionLabel, ...labels], labeled('(?:post )?impressions?')) : null,
-          reactions: ownMetrics ? metric(labels, labeled('(?:total )?reactions?')) || extra('(?:total )?reactions?') || badge('reaction-button') : null,
-          comments: ownMetrics ? metric(labels, labeled('comments?')) || extra('comments?') || badge('feed-comment-button') : null,
-          reposts: ownMetrics ? metric(labels, labeled('reposts?')) || extra('reposts?') || badge('feed-share-button') : null,
           statsLabels: ownMetrics ? [...statsLabels] : [],
         } : null,
       };
@@ -525,7 +550,11 @@ async function collectFeed(page, url, {
     for (const { key, item } of rows) {
       const saved = capturedByKey.get(key);
       if (!saved || !item || (authoredOnly && !item.analyticsUrl)) continue;
-      for (const field of metrics) saved[field] = item[field] ?? saved[field];
+      for (const field of metrics) {
+        if (item[field] == null) continue;
+        if (saved[field + 'Approximate'] === false && item[field + 'Approximate']) continue;
+        for (const suffix of ['', 'Label', 'Approximate']) saved[field + suffix] = item[field + suffix];
+      }
       saved.statsLabels = [...new Set([...saved.statsLabels, ...item.statsLabels])];
     }
   }
