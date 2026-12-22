@@ -43,31 +43,26 @@ LinkedIn may show different details for each post. A blank count means the exact
 
 ## How to install
 
-Open Claude Code or Codex on your computer and paste this prompt.
+Paste this into Claude Code or Codex to install the skill and get your first spreadsheet.
 
 ```text
-Install this skill for me and follow its setup instructions.
+Install this skill and get my LinkedIn stats.
 https://github.com/boonkgim/get-linkedin-recent-activity
-
-Ask me for my LinkedIn profile link and open Chrome so I can sign in.
 ```
 
-Sign in to LinkedIn yourself. Once your feed appears, close that Chrome window and tell your agent you’re ready. Keep your password and verification codes private.
+If Chrome asks you to sign in, do it yourself, close that window and tell your agent you’re ready. Keep your password and verification codes private. If the skill can’t identify your profile, paste your LinkedIn profile link when asked.
 
 ## How to use
 
-Paste this into the same chat.
+Next time, just ask your agent in the same project.
 
 ```text
-Collect the visible stats for all the posts I wrote that you can
-find in my LinkedIn activity feed. Skip reposts and comments I left
-elsewhere. Save a CSV and tell me where to find it.
-
-Show me the five posts with the most comments. Include the links
-and comment counts so I can revisit those conversations.
+Get my LinkedIn stats.
 ```
 
-Your agent scrolls through your activity feed in Chrome. It uses the analytics link on each card to identify your posts and reads the numbers directly from the feed.
+Your agent collects the visible stats for posts you wrote, skips reposts and comments you left elsewhere, and saves a new spreadsheet. It shows you where to find it and links to up to five posts with the most recorded comments.
+
+For a narrower result, try “Get my last ten LinkedIn posts” or “Show my LinkedIn post stats since 1 January 2026”.
 
 ## Common questions
 
@@ -85,7 +80,7 @@ The skill saves the CSV and a separate Chrome sign-in profile on your computer. 
 
 **Will I get every post I’ve ever written?**
 
-LinkedIn may show only part of your history. The skill can also miss posts without a visible owner analytics link. Ask your agent how many posts it found and why it stopped.
+LinkedIn may show only part of your history. The skill can also miss posts without a visible owner analytics link. Your agent tells you how many posts it found and why it stopped.
 
 **Why are some counts blank?**
 

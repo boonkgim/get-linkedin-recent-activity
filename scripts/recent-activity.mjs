@@ -57,6 +57,47 @@ function restricted(page) {
   return blockedPath.test(new URL(page.url()).pathname);
 }
 
+// Only use self-profile controls. Links in posts and recommendations can
+// belong to anyone, even if there is only one profile link on the page.
+export async function discoverProfile(page) {
+  const response = await page.goto(origin + '/feed/', { waitUntil: 'domcontentloaded' });
+  const signIn = page.locator('input[type=password]:visible, form[action*="login"] input:visible, iframe[src*="captcha"]:visible').first();
+  const links = page.locator([
+    'a[data-view-name="identity-module-actor-link"][href]:visible',
+    '.feed-identity-module a[href*="/in/"]:visible',
+    '.profile-card-member-details a[href*="/in/"]:visible',
+    'nav a[aria-label="View my profile" i][href]:visible',
+  ].join(','));
+  if (restricted(page)) return { status: 'sign-in-required' };
+  if (!response?.ok()) return { status: 'unavailable' };
+  await links.or(signIn).first().waitFor({ state: 'visible', timeout: 6000 }).catch(error => {
+    if (error.name !== 'TimeoutError') throw error;
+  });
+  if (restricted(page) || await signIn.isVisible()) return { status: 'sign-in-required' };
+  const current = new URL(page.url());
+  if (current.origin !== origin || !/^\/feed\/?$/.test(current.pathname)) return { status: 'unavailable' };
+  const urls = await links.evaluateAll(nodes => nodes
+    .filter(node => !node.closest('article, [data-urn], [data-view-name="feed-commentary"]'))
+    .map(node => node.href));
+  const candidates = new Set();
+  for (const href of urls) {
+    try {
+      candidates.add(activityUrl(href));
+    } catch {
+      // Ignore non-member links.
+    }
+  }
+  if (candidates.size !== 1) return { status: 'profile-required' };
+  return { status: 'found', url: [...candidates][0] };
+}
+
+export function mostCommented(items) {
+  return items.filter(row => row.analyticsUrl && row.postUrl && /^\d+$/.test(row.comments))
+    .sort((a, b) => Number(b.comments) - Number(a.comments))
+    .slice(0, 5)
+    .map(({ postUrl, comments }) => ({ postUrl, comments: Number(comments) }));
+}
+
 async function readCards(main, memberPath, revealDocumentKey = null) {
   return main.evaluate((root, { selector, memberPath, revealDocumentKey }) => {
     const visible = (node) => node?.getClientRects().length > 0;
@@ -644,8 +685,7 @@ async function run(args) {
   }
   if (positionals.length > 1) throw new Error('Provide at most one LinkedIn profile URL.');
   const profile = positionals[0] || process.env.LINKEDIN_PROFILE_URL;
-  if (!values.login && !profile) throw new Error('Provide your LinkedIn profile URL or set LINKEDIN_PROFILE_URL.');
-  const url = !values.login && activityUrl(profile);
+  let url = !values.login && profile ? activityUrl(profile) : null;
   const untilCarousel = values['until-carousel'];
   const { all, since } = values;
   if (since !== undefined && !isCalendarDay(since)) throw new Error('--since must be a valid YYYY-MM-DD date.');
@@ -682,12 +722,22 @@ async function run(args) {
       // The activity report reads media links and covers without playing videos.
       await page.route(/^https:\/\/[^/]+\.licdn\.com(?:.*\/playlist\/vid\/|\/.*mp4-|\/.*\.mp4(?:\?|$))/, route => route.abort());
     }
+    if (!url) {
+      const discovery = await discoverProfile(page);
+      if (discovery.status !== 'found') {
+        console.log(JSON.stringify(discovery));
+        process.exitCode = discovery.status === 'sign-in-required' ? 2 : 1;
+        return;
+      }
+      url = discovery.url;
+    }
     const result = await scanActivity(page, url, { all, since, count, pages, articlesOnly: values['articles-only'],
       inspectFeed: values['inspect-feed'], authoredOnly: values['authored-only'], includeCardText: values['include-card-text'], untilCarousel });
-    const directory = process.env.npm_lifecycle_event === 'activity' ? process.env.INIT_CWD : process.cwd();
+    const directory = ['activity', 'stats'].includes(process.env.npm_lifecycle_event) ? process.env.INIT_CWD : process.cwd();
     const savedTo = await saveScan(result, { directory, output: values.output });
     if (savedTo) result.savedTo = savedTo;
     const { items, ...summary } = result;
+    if (savedTo && all && result.authoredOnly) summary.mostCommented = mostCommented(items);
     console.log(JSON.stringify({ ...summary, count: items.length }, null, 2));
     if (result.recovery) {
       process.exitCode = 3;

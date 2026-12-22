@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "activity": "node scripts/recent-activity.mjs",
-    "test": "node --test"
+    "test": "node --test",
+    "stats": "node scripts/recent-activity.mjs --all --authored-only"
   },
   "dependencies": {
     "playwright": "1.65.2"

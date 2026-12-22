@@ -1,9 +1,16 @@
 ---
 name: get-linkedin-recent-activity
-description: Exports visible feed statistics, detects layout changes and repairs feed extraction. Lists the signed-in user's LinkedIn posts and articles with visible post text and engagement metrics. Use when listing recent LinkedIn activity, everything the feed exposes, or activity since a date.
+description: Use for “Get my LinkedIn stats”, exporting my LinkedIn posts to a spreadsheet, finding my most commented-on posts, or reviewing my recent activity and articles. Collect visible feed statistics for the signed-in user and recover from layout changes.
 ---
 
 # LinkedIn recent activity
+
+## Interpret the request
+
+- “Get my LinkedIn stats”, “Export my LinkedIn posts” or a similar unqualified stats request means run the full authored-post scan below. No flags, file format, skill name or repeated setup instructions are needed from the user.
+- If asked to install and run, complete both in the same session. If asked only to install, stop after setup and suggest “Get my LinkedIn stats.” Do not access LinkedIn just for installation.
+- Respect narrower requests. For ten posts use `activity -- --authored-only --count 10`. For a date range starting on a given day use `activity -- --authored-only --since YYYY-MM-DD`. For a general recent activity preview, use the single-batch `activity` command. Keep reposts only when the request includes broader activity.
+- If the user asks about an existing spreadsheet, analyse that file without starting another scan.
 
 ## Set up for the user
 
@@ -20,32 +27,22 @@ in this session. Keep credentials and verification codes out of chat.
 
 ## Collect statistics
 
-Use only the signed-in user's own LinkedIn profile. Supply their profile URL
-as the first argument or use `LINKEDIN_PROFILE_URL`. In a project with a
-`linkedin/post-stats/profile.txt` slug, use that slug to build the profile URL.
-Otherwise ask for the URL. Never guess a profile.
-
-If a scan fails to extract data or a first-page check fails, immediately
-start the [browser recovery workflow](#browser-recovery) in this agent session.
-Do not just return the failed command to the user.
-
-The script uses installed Google
-Chrome in a visible window with a dedicated local browser profile. For first
-use or when LinkedIn prompts for sign-in, run
-`npm run --silent activity -- --login` to open regular Chrome. Let the user
-sign in directly there and close the dedicated window when the LinkedIn feed
-opens. The browser session persists locally for subsequent Playwright scans.
-
-Start the scan from the user's working folder so the report lands there.
-Use the actual absolute path to this skill as the npm prefix. Replace the
-example URL. For the user's own post statistics across the accessible feed use
-`--all --authored-only`. Require one distinct matching owner analytics ID,
-exclude reposts and comment activity, and never open individual analytics pages.
-A small sample uses `--count N --authored-only`.
+From the user's working directory run the following command, substituting the installed skill's absolute path. It selects `--all --authored-only`, saves a timestamped CSV and computes up to five posts with the most exact comment counts.
 
 ```sh
-npm --prefix /path/to/get-linkedin-recent-activity run --silent activity -- https://www.linkedin.com/in/your-name/
+npm --prefix /path/to/get-linkedin-recent-activity run --silent stats
 ```
+
+Use only the signed-in user's own profile. Prefer a URL the user supplied for this request (append `-- https://www.linkedin.com/in/your-name/`). Otherwise honour `LINKEDIN_PROFILE_URL` or a known project slug from `linkedin/post-stats/profile.txt`. Without these, let the script look for a unique self-profile link in the dedicated Chrome window. Never guess from a post author.
+
+- On first use without a dedicated Chrome profile, or on `sign-in-required`, run `npm --prefix /path/to/get-linkedin-recent-activity run --silent activity -- --login`. Let the user sign in directly, close that window and confirm readiness. Resume their original request. Reuse the saved session on later runs. Never bypass verification.
+- On `profile-required`, ask only for the user's LinkedIn profile URL and retry with that URL. Network errors and account restrictions are separate from selector failures.
+- If extraction fails or the first-page check signals a layout change, start [browser recovery](#browser-recovery) immediately.
+- Return the saved file link, number of unique posts and stopping reason. For the default stats request, show `mostCommented` with public post links and numeric comment counts. Use the CSV for short titles if useful. Omit unknown counts and explain if none are available. Respect any different ranking or output requested. Never open individual analytics pages.
+
+## Other activity requests
+
+The following options apply to `npm run activity` in the skill directory. Use the npm prefix from the user's working folder as above to keep exports there.
 
 The default scan collects one full feed batch. Use `--pages 2` to collect
 up to two batches, or `--count N` to limit the number of entries instead.

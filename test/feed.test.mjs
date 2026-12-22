@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
-import { activityUrl, scanActivity, saveActivityCsv, saveScan } from '../scripts/recent-activity.mjs';
+import { activityUrl, discoverProfile, mostCommented, scanActivity, saveActivityCsv, saveScan } from '../scripts/recent-activity.mjs';
 
 const profile = 'https://www.linkedin.com/in/sample-user/';
 const id = '7540000000000000001';
@@ -188,4 +188,30 @@ test('an ordinary scan with no owner link or recognised statistics asks for repa
   const report = await scan(card(id, '<span class="new-counter">764</span>'));
   assert.equal(report.status, 'ui-change-suspected');
   assert.deepEqual(report.recovery.examples[0].missing, ['visible-statistics']);
+});
+
+test('discover only an unambiguous self-profile and strip tracking parameters', async () => {
+  const page = await browser.newPage();
+  const self = '<a data-view-name="identity-module-actor-link" href="/in/sample-user/?src=test">Me</a>';
+  let html = '<article>' + self.replace('sample-user', 'someone') + '</article>';
+  await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: html }));
+  try {
+    assert.equal((await discoverProfile(page)).status, 'profile-required');
+    html += self + self;
+    assert.deepEqual(await discoverProfile(page), { status: 'found', url: activityUrl(profile) });
+    html += self.replace('sample-user', 'different-user');
+    assert.equal((await discoverProfile(page)).status, 'profile-required');
+    html = '<input type="password">' + self;
+    assert.equal((await discoverProfile(page)).status, 'sign-in-required');
+  } finally {
+    await page.close();
+  }
+});
+
+test('rank only exact comment counts on authored posts without changing CSV order', () => {
+  const rows = [null, '0', '1.2K', '', '7', '34', '15', '2', '8', '100'].map((comments, i) =>
+    ({ comments, postUrl: 'post-' + i, analyticsUrl: i === 9 ? null : 'analytics-' + i }));
+  assert.deepEqual(mostCommented(rows).map(row => row.comments), [34, 15, 8, 7, 2]);
+  assert.deepEqual(mostCommented(rows.slice(0, 4)), [{ postUrl: 'post-1', comments: 0 }]);
+  assert.equal(rows[0].comments, null);
 });
