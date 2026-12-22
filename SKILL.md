@@ -5,16 +5,31 @@ description: Exports visible feed statistics, detects layout changes and repairs
 
 # LinkedIn recent activity
 
+## Set up for the user
+
+When asked to install this skill, handle setup in the user's project. Check for
+an existing installation first. For Claude Code use
+`.claude/skills/get-linkedin-recent-activity`. For Codex use
+`.agents/skills/get-linkedin-recent-activity`. Respect existing symlinks.
+If absent, clone `https://github.com/boonkgim/get-linkedin-recent-activity.git`
+into the appropriate directory or extract the repository ZIP there.
+
+Check for Node.js 20+, npm and Google Chrome. Run `npm ci` and `npm test` in
+the skill directory on first installation. Use the installed script directly
+in this session. Keep credentials and verification codes out of chat.
+
+## Collect statistics
+
 Use only the signed-in user's own LinkedIn profile. Supply their profile URL
 as the first argument or use `LINKEDIN_PROFILE_URL`. In a project with a
 `linkedin/post-stats/profile.txt` slug, use that slug to build the profile URL.
-Otherwise ask for the URL. Never guess a profile. See [setup](README.md).
+Otherwise ask for the URL. Never guess a profile.
 
 If a scan fails to extract data or a first-page check fails, immediately
 start the [browser recovery workflow](#browser-recovery) in this agent session.
 Do not just return the failed command to the user.
 
-From this skill directory, run `npm ci` once. The script uses installed Google
+The script uses installed Google
 Chrome in a visible window with a dedicated local browser profile. For first
 use or when LinkedIn prompts for sign-in, run
 `npm run --silent activity -- --login` to open regular Chrome. Let the user
