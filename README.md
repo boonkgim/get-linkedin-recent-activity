@@ -2,9 +2,7 @@
 
 ## What is this?
 
-This skill lets Claude Code or Codex collect your LinkedIn posts and their visible stats from your activity feed. It saves the post links, impressions, reactions, comments and repost counts in a CSV file you can open in Excel or Google Sheets.
-
-[See a sample spreadsheet](examples/activity.csv)
+This skill lets Claude Code or Codex collect your LinkedIn posts and their visible stats from your activity feed.
 
 ## How to install
 
@@ -19,6 +17,18 @@ Ask me for my LinkedIn profile link and open Chrome so I can sign in.
 
 Sign in to LinkedIn yourself. Keep your password and verification codes private. Once your feed appears, close that Chrome window and tell your agent you’re ready.
 
+## What you’ll get
+
+Each time you run the skill, it saves a new, timestamped CSV file on your computer. Open it in Excel or Google Sheets to see one row per post.
+
+- The post link, visible text and the date or age shown by LinkedIn
+- Impressions, reactions, comments and reposts
+- Views, saves and sends when LinkedIn displays them
+
+A blank count means the exact number was unavailable. LinkedIn may show only part of your posting history.
+
+[See a sample spreadsheet](examples/activity.csv)
+
 ## Find your next post idea
 
 If you’re deciding what to write this week, start with the topics that got people talking. Ask your agent to find those posts and suggest a follow-up.
@@ -32,7 +42,5 @@ Show me the five posts with the most comments. Include the links
 and comment counts. What topics do they have in common? Suggest
 three follow-up ideas and tell me which post inspired each one.
 ```
-
-Each run saves a new file. LinkedIn may show only part of your history, and a blank count means the exact number was unavailable.
 
 [Instructions for AI agents](SKILL.md) · [MIT licence](LICENSE)
