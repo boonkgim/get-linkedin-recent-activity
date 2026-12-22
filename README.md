@@ -17,11 +17,17 @@ Ask me for my LinkedIn profile link and open Chrome so I can sign in.
 
 Sign in to LinkedIn yourself. Keep your password and verification codes private. Once your feed appears, close that Chrome window and tell your agent you’re ready.
 
-## How it works
+## How to use
 
-Tell your agent which posts you want to review. For example, you can ask for five recent posts or all the posts you wrote that LinkedIn still shows.
+Once you’ve signed in, paste this into the same chat.
 
-Your agent opens your activity feed in Chrome and reads the numbers shown under each post. When you ask for your own posts, it looks for your analytics link to identify them. It skips reposts and comments you left elsewhere, counts each post once and leaves individual analytics pages unopened.
+```text
+Collect the stats for all the posts I wrote that you can find in my
+LinkedIn activity feed. Skip reposts and comments I left elsewhere.
+Save the results as a CSV and tell me where to find it.
+```
+
+For a quick preview, ask for five recent posts instead. Your agent reads the stats directly from your activity feed without opening each post’s analytics page.
 
 ## What you get
 
@@ -40,12 +46,9 @@ A blank count means the exact number was unavailable. LinkedIn may show only par
 If you’re deciding what to write this week, start with the topics that got people talking. Ask your agent to find those posts and suggest a follow-up.
 
 ```text
-Collect the stats for all the posts I wrote that you can find in my
-LinkedIn activity feed. Skip reposts and comments I left elsewhere.
-Save the results as a CSV and tell me where to find it.
-
-Show me the five posts with the most comments. Include the links
-and comment counts. What topics do they have in common? Suggest
+Using the CSV you just saved, show me the five posts with the most
+comments. Include their links and comment counts.
+What topics do they have in common? Suggest
 three follow-up ideas and tell me which post inspired each one.
 ```
 
