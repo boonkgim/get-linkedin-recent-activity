@@ -4,9 +4,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "activity": "node scripts/recent-activity.mjs"
+    "activity": "node scripts/recent-activity.mjs",
+    "test": "node --test"
   },
   "dependencies": {
     "playwright": "1.65.2"
+  },
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
   }
 }

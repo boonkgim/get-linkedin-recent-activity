@@ -1,1 +1,4 @@
 node_modules/
+*.csv
+!examples/activity.csv
+.env*

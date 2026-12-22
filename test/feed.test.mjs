@@ -1,0 +1,133 @@
+import assert from 'node:assert/strict';
+import { after, before, test } from 'node:test';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { chromium } from 'playwright';
+import { activityUrl, scanActivity, saveActivityCsv } from '../scripts/recent-activity.mjs';
+
+const profile = 'https://www.linkedin.com/in/sample-user/';
+const id = '7540000000000000001';
+const link = (n) => '<a href="/analytics/post-summary/urn:li:activity:' + n + '/?tracking=1">Analytics</a>';
+const card = (n, contents = link(n)) => '<article data-urn="urn:li:activity:' + n + '">' +
+  '<a data-view-name="feed-actor" href="/in/sample-user/">Sample User</a><time>2d</time>' +
+  '<p class="update-components-text">Fictional caption</p>' + contents + '</article>';
+let browser;
+before(async () => { browser = await chromium.launch({ channel: 'chrome' }); });
+after(async () => { await browser?.close(); });
+
+async function scan(html, options) {
+  const page = await browser.newPage();
+  const requests = [];
+  await page.route('**/*', route => {
+    requests.push(route.request().url());
+    return route.fulfill({ contentType: 'text/html', body: '<main>' + html + '</main>' });
+  });
+  try {
+    const report = await scanActivity(page, profile, options);
+    assert.deepEqual(requests, [activityUrl(profile)]);
+    assert.equal(report.fullHistoryVerified, false);
+    return report;
+  } finally {
+    await page.close();
+  }
+}
+
+test('authored posts need one consistent owner ID and exclude comments and reposts', async () => {
+  const report = await scan(card(id, link(id) + link(id)) + card(id) + card('2', '') +
+    card('3', link('4')) + card('5', link('5') + link('6')) +
+    card('7', link('7') + '<div class="update-components-header">A reposted this</div>') +
+    card('8', link('8') + '<div class="update-components-header">A commented on this</div>') +
+    card('9', '<a href="https://example.org/analytics/post-summary/urn:li:activity:9/">Fake</a>'),
+    { authoredOnly: true });
+  assert.equal(report.status, 'page-limit');
+  assert.deepEqual(report.items.map(i => i.activityId), [id]);
+  assert.equal(report.items[0].analyticsUrl, 'https://www.linkedin.com/analytics/post-summary/urn:li:activity:' + id + '/');
+  assert.equal(report.items[0].postUrl, 'https://www.linkedin.com/feed/update/urn:li:activity:' + id + '/');
+});
+
+test('abbreviations stay in evidence, missing stays blank, exact counts survive', async () => {
+  const { items: [row] } = await scan(card(id, link(id) +
+    '<div>1,897 impressions</div><div>20 video views</div><div>3 saves</div><div>0 sends</div>' +
+    '<button aria-label="Comment">34</button><button aria-label="Reaction button">1.2K</button>'));
+  assert.deepEqual([row.impressions, row.views, row.saves, row.sends, row.comments, row.reposts, row.reactions],
+    ['1897', '20', '3', '0', '34', null, null]);
+  assert.ok(row.statsLabels.some(label => label.includes('1.2K')));
+});
+
+test('refresh delayed counts while scrolling and stop at the sample limit', async () => {
+  const next = JSON.stringify(card('2'));
+  const report = await scan(card(id) + '<script>setTimeout(() => {' +
+    'document.querySelector("article").insertAdjacentHTML("beforeend","<div>25 impressions</div>");' +
+    'document.querySelector("main").insertAdjacentHTML("beforeend",' + next + ');},600)</script>',
+    { authoredOnly: true, count: 2 });
+  assert.equal(report.status, 'count-reached');
+  assert.equal(report.items[0].impressions, '25');
+  assert.ok(report.scrolls > 0);
+});
+
+test('keep a displayed age separate from an estimated date', async () => {
+  const report = await scan(card(id), { since: '2020-01-01', pages: 1 });
+  assert.equal(report.items[0].dateSource, 'activity-id-estimate');
+  assert.equal(report.items[0].displayedDate, '2d');
+  assert.match(report.items[0].date, /^20\d\d-/);
+});
+
+test('two snapshots in one millisecond keep both files and coverage metadata', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'feed-test-'));
+  try {
+    const options = { directory, date: new Date('2026-12-21T03:04:05.123Z'), report: { status: 'page-limit' } };
+    const paths = await Promise.all(['first', 'second'].map(content => saveActivityCsv([{ content }], options)));
+    assert.notEqual(paths[0], paths[1]);
+    for (const [index, path] of paths.entries()) {
+      assert.match(path, /2026-12-21T03-04-05.123Z-/);
+      const text = await readFile(path, 'utf8');
+      assert.ok(text.includes(['first', 'second'][index]));
+      assert.match(text, /page-limit,false/);
+    }
+  } finally {
+    await rm(directory, { recursive: true });
+  }
+});
+
+test('a bounded request does not certify full history', async () => {
+  const report = await scan(Array.from({ length: 101 }, (_, i) => card(String(i + 1))).join(''), { count: 120, pages: 1 });
+  assert.equal(report.items.length, 101);
+  assert.equal(report.status, 'page-limit');
+  assert.equal(report.requestedCount, 120);
+  assert.throws(() => activityUrl('https://example.org/in/test/'));
+});
+
+test('a stalled feed returns the sample actually seen and refreshes the last card', async () => {
+  const report = await scan(card(id) + '<script>setTimeout(() => document.querySelector("article")' +
+    '.insertAdjacentHTML("beforeend","<div>7 impressions</div>"),500)</script>', { count: 5, authoredOnly: true });
+  assert.equal(report.status, 'no-more-loaded');
+  assert.equal(report.requestedCountReached, false);
+  assert.equal(report.items[0].impressions, '7');
+  assert.equal(report.items[0].cardText, undefined);
+});
+
+test('ordinary activity keeps reposts separate and never relabels a share ID', async () => {
+  const report = await scan(card('123', '<div class="update-components-header">A reposted this</div>' +
+    '<div>15 impressions</div>').replace('urn:li:activity:', 'urn:li:share:'));
+  assert.equal(report.items[0].type, 'repost');
+  assert.equal(report.items[0].activityId, null);
+  assert.equal(report.items[0].impressions, null);
+});
+
+test('caption links and statistics do not establish ownership or metrics', async () => {
+  const html = card(id, '').replace('Fictional caption', link(id) + '<br>3 saves');
+  assert.equal((await scan(html, { authoredOnly: true })).items.length, 0);
+  assert.equal((await scan(html)).items[0].saves, null);
+});
+
+test('articles preserve both the post link and article link, even with a share URN', async () => {
+  const article = 'https://www.linkedin.com/pulse/fictional-example/';
+  const html = card('123', link(id) + '<a href="' + article + '">Article</a><div>42 comments</div>')
+    .replace('urn:li:activity:123', 'urn:li:share:123').replace('Fictional caption', '');
+  const {items: [row]} = await scan(html, {authoredOnly: true, articlesOnly: true});
+  assert.equal(row.articleUrl, article);
+  assert.equal(row.activityId, id);
+  assert.equal(row.comments, '42');
+  assert.ok(row.postUrl.endsWith('activity:' + id + '/'));
+});

@@ -5,9 +5,10 @@ description: Lists the signed-in user's LinkedIn posts and articles with visible
 
 # LinkedIn recent activity
 
-Use the user's own LinkedIn profile. The script defaults to Boon Kgim's
-[All activity page](https://www.linkedin.com/in/boonkgim/recent-activity/all/).
-Pass a different profile URL only when the signed-in user owns that profile.
+Use only the signed-in user's own LinkedIn profile. Supply their profile URL
+as the first argument or use `LINKEDIN_PROFILE_URL`. In a project with a
+`linkedin/post-stats/profile.txt` slug, use that slug to build the profile URL.
+Otherwise ask for the URL. Never guess a profile. See [setup](README.md).
 
 From this skill directory, run `npm ci` once. The script uses installed Google
 Chrome in a visible window with a dedicated local browser profile. For first
@@ -17,10 +18,14 @@ sign in directly there and close the dedicated window when the LinkedIn feed
 opens. The browser session persists locally for subsequent Playwright scans.
 
 Start the scan from the user's working folder so the report lands there.
-Use the actual absolute path to this skill as the npm prefix.
+Use the actual absolute path to this skill as the npm prefix. Replace the
+example URL. For the user's own post statistics across the accessible feed use
+`--all --authored-only`. Require one distinct matching owner analytics ID,
+exclude reposts and comment activity, and never open individual analytics pages.
+A small sample uses `--count N --authored-only`.
 
 ```sh
-npm --prefix /path/to/get-linkedin-recent-activity run --silent activity
+npm --prefix /path/to/get-linkedin-recent-activity run --silent activity -- https://www.linkedin.com/in/your-name/
 ```
 
 The default scan collects one full feed batch. Use `--pages 2` to collect
@@ -29,8 +34,8 @@ LinkedIn controls each batch's size. Add `--articles-only` to include only
 items with a LinkedIn article.
 
 ```sh
-npm --prefix /path/to/get-linkedin-recent-activity run --silent activity -- --all
-npm --prefix /path/to/get-linkedin-recent-activity run --silent activity -- --since 2026-07-14
+npm --prefix /path/to/get-linkedin-recent-activity run --silent activity -- https://www.linkedin.com/in/your-name/ --all --authored-only
+npm --prefix /path/to/get-linkedin-recent-activity run --silent activity -- https://www.linkedin.com/in/your-name/ --since 2026-07-14
 ```
 
 `--all` scans every batch the feed loads. `--since` includes
@@ -38,20 +43,27 @@ the requested Singapore calendar day and scans past older cards because the
 feed can be out of order. It uses exact dates or dates derived from LinkedIn
 post IDs and reports undated items it skipped. Both options work with
 `--articles-only`, allow up to ten minutes, and skip video playback requests.
-A time limit or tab crash means the saved list is partial. When the feed stops
-loading, report coverage as all activity the feed exposed.
+A time limit or tab crash means the saved list is partial. Report the saved count and stop reason. A stalled feed does not verify
+full history. Preserve `fullHistoryVerified: false` and flag a missed target.
 
 Use `--until-carousel` to capture activity through the first document carousel.
 It stops on the first match, when
 the feed stops loading, or when it reaches the scan timeout or an explicit
 `--count` or `--pages` limit. The CLI reports `carousel-found` when it finds one.
 
-The script saves rows in feed order under `linkedin/recent-activity/YYYY/MM/DD.csv`
-in the working folder, using today's local date. Pass `--output FILE` when the
-user provides a destination. Re-running for the same date refreshes the CSV.
-The CLI prints the saved path and scan status. The CSV includes links, dates,
-post text, any attached LinkedIn article, media URLs, and visible impressions,
-reactions, comments, or reposts. The `mediaUrls` column holds a JSON array of
+Each run saves a CSV in feed order under `linkedin/recent-activity/YYYY/MM/`
+in the working folder with a UTC timestamp and random suffix. Explicit
+`--output FILE` replaces that destination. Keep exports private. Use
+`--include-card-text` only for audits needing raw rendered text.
+
+The CSV keeps activity IDs as strings, owner analytics and post links,
+`displayedDate`, `dateSource`, visible text and attachments. Keep estimated
+dates separate from verified dates. Use `postUrl` for the post and
+`articleUrl` for an attached article. Impressions, reactions, comments,
+reposts, views, saves and sends are exact counts when visible. Leave missing
+and abbreviated values blank and inspect `statsLabels` for raw evidence.
+Report `capturedAt`, `pagesScanned`, `scrolls`, `savedCount` and `stopReason`.
+The `mediaUrls` column holds a JSON array of
 HTTP(S) URLs from each rendered card, with `[]` when none are exposed. A video
 cover can appear when the feed exposes no reusable playback URL. Blank metric
 cells indicate values the feed did not expose. The script reads rendered cards

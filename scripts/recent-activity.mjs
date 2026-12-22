@@ -1,3 +1,4 @@
+import { existsSync, realpathSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -9,7 +10,17 @@ import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright';
 
 const origin = 'https://www.linkedin.com';
-const defaultUrl = origin + '/in/boonkgim/recent-activity/all/';
+function chromeExecutable() {
+  if (process.platform === 'win32') {
+    for (const base of [process.env.PROGRAMFILES, process.env['PROGRAMFILES(X86)'], process.env.LOCALAPPDATA]) {
+      const exe = base && join(base, 'Google', 'Chrome', 'Application', 'chrome.exe');
+      if (exe && existsSync(exe)) return exe;
+    }
+    throw new Error('Install Google Chrome before signing in.');
+  }
+  return process.platform === 'darwin'
+    ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'google-chrome';
+}
 const profileDirectory = join(homedir(), '.local', 'share', 'linkedin-recent-activity', 'profile');
 const cardSelector = [
   '[data-urn^="urn:li:activity:"]',
@@ -22,10 +33,13 @@ const cardSelector = [
 const emptyMessage = /no (recent )?activity\b|nothing to see (here|for now)/i;
 const blockedPath = /^\/(login|uas|authwall|checkpoint|challenge)(\/|$)/;
 const moreSelector = ':is(button, a, [role="button"]):not(:is(' + cardSelector + ') *)';
+const metrics = ['impressions', 'reactions', 'comments', 'reposts', 'views', 'saves', 'sends'];
 const csvColumns = [
   'type', 'formats', 'url', 'author', 'date', 'content', 'articleTitle', 'articleUrl', 'articleCoverUrl',
   'documentTitle', 'documentPages', 'documentCoverUrl', 'mediaUrls',
-  'impressions', 'reactions', 'comments', 'reposts',
+  ...metrics, 'activityId', 'analyticsUrl', 'postUrl', 'displayedDate', 'dateSource', 'statsLabels',
+  'rank', 'capturedAt', 'source', 'authoredOnly', 'requestedCount', 'requestedCountReached',
+  'savedCount', 'pagesScanned', 'scrolls', 'stopReason', 'fullHistoryVerified',
 ];
 
 export function activityUrl(input) {
@@ -103,7 +117,10 @@ async function readCards(main, memberPath, revealDocumentKey = null) {
     const metric = (labels, pattern) => {
       for (const label of labels) {
         const match = inline(label)?.match(pattern);
-        if (match) return match[1];
+        if (match) {
+          const value = match[1].replaceAll(',', '');
+          if (/^\d+$/.test(value)) return value;
+        }
       }
       return null;
     };
@@ -196,11 +213,16 @@ async function readCards(main, memberPath, revealDocumentKey = null) {
       const repost = /\breposted (this|it)\b/i.test(header || '');
       const reaction = /\b(commented on|likes this|reacted to|celebrates this|supports this|loves this|finds this|is curious about this)\b/i.test(header || '');
       const urnPattern = /^urn:li:(activity|ugcPost|share):\d+$/;
-      const analytics = links.find(({ url }) => url.pathname.startsWith('/analytics/post-summary/'));
-      const urn = card.getAttribute('data-urn') || [...card.querySelectorAll('[data-urn]')]
-        .map((node) => node.getAttribute('data-urn')).find((value) => urnPattern.test(value)) ||
-        analytics?.url.pathname.split('/')[3];
-      const postLink = links.find(({ url }) => /^\/(feed\/update\/urn:li:|posts\/)/.test(url.pathname));
+      const ownerLinks = links.filter(({ link, url }) => !body?.contains(link) &&
+        /^\/analytics\/post-summary\/urn:li:activity:\d+\/?$/.test(url.pathname));
+      const ownerIds = new Set(ownerLinks.map(({ url }) => url.pathname.split('/')[3]));
+      const cardUrn = card.getAttribute('data-urn');
+      const conflicting = cardUrn?.startsWith('urn:li:activity:') && !ownerIds.has(cardUrn);
+      const analytics = ownerIds.size === 1 && !conflicting ? ownerLinks[0] : null;
+      const ownerUrn = analytics?.url.pathname.split('/')[3];
+      const urn = ownerUrn || cardUrn || [...card.querySelectorAll('[data-urn]')]
+        .map((node) => node.getAttribute('data-urn')).find((value) => urnPattern.test(value));
+      const postLink = links.find(({ link, url }) => !body?.contains(link) && /^\/(feed\/update\/urn:li:|posts\/)/.test(url.pathname));
       const pulseLinks = links.filter(({ url }) => url.pathname.startsWith('/pulse/'));
       const article = pulseLinks.find(({ link }) => link.matches('[data-view-name="feed-article-description"], [data-view-name="feed-article"]')) ||
         pulseLinks.find(({ link }) => link.matches('[data-view-name="feed-article-image"]')) ||
@@ -215,6 +237,7 @@ async function readCards(main, memberPath, revealDocumentKey = null) {
         ? rawDescription?.replace(/(?:^|\s)(?:…|\.\.\.)\s*(?:see\s+)?more$/i, '').trimEnd() || null
         : rawDescription;
       const cardText = card.innerText;
+      const outsideBody = rawDescription ? cardText.replace(rawDescription, '') : cardText;
       const prefix = rawDescription ? cardText.split(rawDescription, 1)[0] : cardText.split(/Like\b/, 1)[0];
       const relativeDate = prefix.split('\n').map((line) => line.trim())
         .find((line) => /^\d+\s?(?:mo|[smhdwy])(?:\s+ago)?(?:\s*[•·]|\s*$)/i.test(line))?.split(/[•·]/)[0].trim();
@@ -222,14 +245,36 @@ async function readCards(main, memberPath, revealDocumentKey = null) {
       // Their metrics belong to the original post, including for a bare repost.
       const eligible = !reaction && (!otherActor || repost) && Boolean(urn || postLink || article || description);
       const social = card.querySelector('.social-details-social-counts, [data-view-name="feed-social-counts"]');
-      const labels = [...card.querySelectorAll('button, a, [aria-label]')].filter(visible)
+      const labels = [...card.querySelectorAll('button, a, [aria-label]')].filter(node => visible(node) && !body?.contains(node))
         .flatMap((node) => [node.getAttribute('aria-label'), content(node)]);
       labels.unshift(content(social));
-      const impressionLabel = cardText.split('\n').findLast((line) =>
+      const impressionLabel = outsideBody.split('\n').findLast((line) =>
         new RegExp('^' + number + '\\s+(?:post )?impressions?$', 'i').test(line.trim()));
-      const badge = (name) => inline(content(card.querySelector('[data-view-name="' + name + '"]')))
-        ?.match(new RegExp('^' + number + '$', 'i'))?.[1] || null;
-      const ownMetrics = !otherActor;
+      const statsLabels = new Set();
+      const badge = (name) => {
+        const value = inline(content(card.querySelector('[data-view-name="' + name + '"]')));
+        if (!value) return null;
+        if (/^[\d,]+$/.test(value)) return value.replaceAll(',', '');
+        if (/^[\d,.]+\s*[KMB]$/i.test(value)) statsLabels.add(value + ' [' + name + ']');
+        return null;
+      };
+      const ownMetrics = !otherActor && !repost;
+      const displayedDate = content(time) || inline(content(date)?.split('•')[0]) || relativeDate || null;
+      const evidence = /^[\d,.]+\s*[KMB]?\s+(?:(?:post|video|profile|total)\s+)?(?:impressions?|reactions?|comments?|reposts?|views?|saves?|sends?|clicks?|members reached|followers gained)\b/i;
+      for (const label of [...labels, ...outsideBody.split('\n')]) {
+        const text = inline(label);
+        if (text && text.length <= 120 && evidence.test(text)) statsLabels.add(text);
+      }
+      for (const button of card.querySelectorAll('button[aria-label]')) {
+        if (!visible(button) || body?.contains(button)) continue;
+        const name = button.getAttribute('aria-label');
+        const value = inline(content(button));
+        if (/^(?:reactions?|comments?|reposts?)\b/i.test(name) && /^[\d,.]+\s*[KMB]?$/i.test(value)) {
+          statsLabels.add(value + ' [' + name + ']');
+          labels.push(value + ' ' + name.split(' ')[0]);
+        }
+      }
+      const extra = (label) => ownMetrics ? metric([...statsLabels], new RegExp('^' + number + '\\s+' + label + '$', 'i')) : null;
       const articleTitle = inline(content(article?.link));
       const articleCoverUrl = articleCover(card, article);
       const attachments = mediaUrls(card);
@@ -247,22 +292,31 @@ async function readCards(main, memberPath, revealDocumentKey = null) {
       }
       return {
         key,
-        activityId: urn?.match(urnPattern) ? urn.split(':').at(-1) : postUrl?.match(/activity[-:](\d+)/)?.[1],
+        activityId: urn?.match(/^urn:li:activity:(\d+)$/)?.[1] || postUrl?.match(/activity[-:](\d+)/)?.[1],
         item: eligible ? {
           type,
+          cardText,
+          postUrl,
+          analyticsUrl: ownMetrics ? analytics?.url.href || null : null,
+          displayedDate,
+          views: extra('(?:video )?views?'),
+          saves: extra('saves?'),
+          sends: extra('sends?'),
           ...metadata,
           url: type === 'article' ? article.url.href : postUrl || article?.url.href || null,
           author,
-          date: time?.getAttribute('datetime') || content(time) || inline(content(date)?.split('•')[0]) || relativeDate || null,
+          date: time?.getAttribute('datetime') || displayedDate,
+          dateSource: time?.getAttribute('datetime') ? 'time-element' : displayedDate ? 'displayed' : null,
           content: description,
           articleTitle,
           articleUrl: article?.url.href || null,
           articleCoverUrl,
           mediaUrls: attachments,
           impressions: ownMetrics ? metric([impressionLabel, ...labels], labeled('(?:post )?impressions?')) : null,
-          reactions: ownMetrics ? metric(labels, labeled('(?:total )?reactions?')) || badge('reaction-button') : null,
-          comments: ownMetrics ? metric(labels, labeled('comments?')) || badge('feed-comment-button') : null,
-          reposts: ownMetrics ? metric(labels, labeled('reposts?')) || badge('feed-share-button') : null,
+          reactions: ownMetrics ? metric(labels, labeled('(?:total )?reactions?')) || extra('(?:total )?reactions?') || badge('reaction-button') : null,
+          comments: ownMetrics ? metric(labels, labeled('comments?')) || extra('comments?') || badge('feed-comment-button') : null,
+          reposts: ownMetrics ? metric(labels, labeled('reposts?')) || extra('reposts?') || badge('feed-share-button') : null,
+          statsLabels: ownMetrics ? [...statsLabels] : [],
         } : null,
       };
     });
@@ -300,18 +354,28 @@ export function publicationDay(date, activityId) {
   return null;
 }
 
-export async function scanActivity(page, url, {
+export async function scanActivity(page, url, options = {}) {
+  const result = await collectFeed(page, url, options);
+  result.capturedAt = new Date().toISOString();
+  result.requestedCountReached = result.requestedCount == null ? null : result.items.length >= result.requestedCount;
+  return result;
+}
+
+async function collectFeed(page, url, {
   untilCarousel = false,
   all = false,
   since,
   count = Infinity,
   pages,
   articlesOnly = false,
+  authoredOnly = false,
+  includeCardText = false,
 } = {}) {
   const useDefaultBatch = !all && !since && !untilCarousel && count === Infinity;
   pages ??= useDefaultBatch ? 1 : Infinity;
   const source = activityUrl(url);
-  const result = { source, status: 'unavailable', pagesScanned: 0, items: [] };
+  const result = { source, status: 'unavailable', pagesScanned: 0, scrolls: 0, items: [],
+    authoredOnly, requestedCount: Number.isFinite(count) ? count : null, fullHistoryVerified: false };
   const undated = new Set();
   if (since) Object.assign(result, { since, undatedSkipped: 0 });
   const response = await page.goto(source, { waitUntil: 'domcontentloaded' });
@@ -340,6 +404,14 @@ export async function scanActivity(page, url, {
   const memberPath = expected.pathname.split('/recent-activity/')[0];
   const deadline = Date.now() + (all || since ? 600_000 : 90_000);
   const capturedByKey = new Map();
+  function refreshMetrics(rows) {
+    for (const { key, item } of rows) {
+      const saved = capturedByKey.get(key);
+      if (!saved || !item || (authoredOnly && !item.analyticsUrl)) continue;
+      for (const field of metrics) saved[field] = item[field] ?? saved[field];
+      saved.statsLabels = [...new Set([...saved.statsLabels, ...item.statsLabels])];
+    }
+  }
   const finishCarousel = async (key, item) => {
     if (!item.documentCoverUrl) {
       await readCards(main, memberPath, key);
@@ -370,6 +442,7 @@ export async function scanActivity(page, url, {
     let previous = [];
     let current = await readCards(main, memberPath);
     while (current.length) {
+      refreshMetrics(current);
       result.pagesScanned += 1;
       for (const { key, item } of current) {
         const captured = capturedByKey.get(key);
@@ -389,8 +462,11 @@ export async function scanActivity(page, url, {
       if (existingCarousel) {
         return await finishCarousel(...existingCarousel);
       }
-      for (const { key, activityId, item } of appendedRows(previous, current)) {
+      for (const { key, activityId, item } of current) {
+        if (authoredOnly && !item?.analyticsUrl) continue;
         if (item && !capturedByKey.has(key) && (!articlesOnly || item.articleUrl)) {
+          if (!includeCardText) delete item.cardText;
+          item.activityId = activityId ?? null;
           if (since) {
             const day = publicationDay(item.date, activityId);
             if (!day) {
@@ -400,6 +476,7 @@ export async function scanActivity(page, url, {
             }
             if (undated.delete(key)) result.undatedSkipped = undated.size;
             if (day < since) continue;
+            if (!publicationDay(item.date)) item.dateSource = 'activity-id-estimate';
             item.date = day;
           }
           result.items.push(item);
@@ -419,6 +496,7 @@ export async function scanActivity(page, url, {
       if (useButton) {
         await more.click({ timeout: 3000 });
       } else {
+        result.scrolls++;
         await scrollToEnd();
       }
 
@@ -429,10 +507,16 @@ export async function scanActivity(page, url, {
       do {
         await page.waitForTimeout(350);
         if (restricted(page)) return { ...result, status: 'sign-in-required' };
+        const currentUrl = new URL(page.url());
+        if (currentUrl.origin !== expected.origin || currentUrl.pathname !== loaded.pathname) {
+          return { ...result, status: 'unavailable' };
+        }
         if (!await main.isVisible()) return { ...result, status: 'unavailable' };
         current = await readCards(main, memberPath);
+        refreshMetrics(current);
         if (appendedRows(previous, current).length) break;
         if (!useButton && !retried && Date.now() >= retryAt) {
+          result.scrolls++;
           await scrollToEnd(true);
           retried = true;
         }
@@ -457,18 +541,30 @@ function positiveInteger(value, option) {
   return number;
 }
 
-export async function saveActivityCsv(items, { directory = process.cwd(), output, date = new Date() } = {}) {
-  const year = String(date.getFullYear());
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  const destination = resolve(directory, output || join('linkedin', 'recent-activity', year, month, day + '.csv'));
+export async function saveActivityCsv(items, { directory = process.cwd(), output, date = new Date(), report = {} } = {}) {
+  const capturedAt = date.toISOString();
+  const stamp = capturedAt.replaceAll(':', '-') + '-' + randomUUID().slice(0, 8);
+  const metadata = {
+    capturedAt, source: report.source, authoredOnly: report.authoredOnly,
+    requestedCount: report.requestedCount, requestedCountReached: report.requestedCountReached,
+    savedCount: items.length, pagesScanned: report.pagesScanned, scrolls: report.scrolls,
+    stopReason: report.status, fullHistoryVerified: false,
+  };
+  const year = String(date.getUTCFullYear());
+  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const destination = resolve(directory, output || join('linkedin', 'recent-activity', year, month, stamp + '.csv'));
   const encode = (value) => {
     const field = String(value ?? '');
     return /[",\r\n]/.test(field) ? '"' + field.replaceAll('"', '""') + '"' : field;
   };
-  const rows = items.map((item) => csvColumns.map((column) =>
-    encode(column === 'mediaUrls' || column === 'formats' ? JSON.stringify(item[column] ?? []) : item[column])).join(','));
-  const csv = [csvColumns.join(','), ...rows, ''].join('\r\n');
+  const columns = items.some(item => item.cardText !== undefined) ? [...csvColumns, 'cardText'] : csvColumns;
+  const rows = items.map((item, index) => {
+    const row = { ...item, ...metadata, rank: index + 1 };
+    return columns.map((column) =>
+      encode(['mediaUrls', 'formats', 'statsLabels'].includes(column)
+        ? JSON.stringify(row[column] ?? []) : row[column])).join(',');
+  });
+  const csv = [columns.join(','), ...rows, ''].join('\r\n');
   await mkdir(dirname(destination), { recursive: true });
   const temporary = join(dirname(destination), '.linkedin-scan-' + randomUUID());
   try {
@@ -489,6 +585,8 @@ async function run(args) {
       pages: { type: 'string' },
       all: { type: 'boolean' },
       since: { type: 'string' },
+      'include-card-text': { type: 'boolean' },
+      'authored-only': { type: 'boolean' },
       'articles-only': { type: 'boolean' },
       'until-carousel': { type: 'boolean' },
       output: { type: 'string' },
@@ -497,11 +595,13 @@ async function run(args) {
     },
   });
   if (values.help) {
-    console.log('Usage: npm run --silent activity -- [profile URL] [--count N] [--pages N] [--all | --since YYYY-MM-DD] [--articles-only] [--until-carousel] [--output FILE] [--login]');
+    console.log('Usage: npm run --silent activity -- [profile URL] [--count N] [--pages N] [--all | --since YYYY-MM-DD] [--authored-only] [--include-card-text] [--articles-only] [--until-carousel] [--output FILE] [--login]');
     return;
   }
   if (positionals.length > 1) throw new Error('Provide at most one LinkedIn profile URL.');
-  const url = activityUrl(positionals[0] || defaultUrl);
+  const profile = positionals[0] || process.env.LINKEDIN_PROFILE_URL;
+  if (!values.login && !profile) throw new Error('Provide your LinkedIn profile URL or set LINKEDIN_PROFILE_URL.');
+  const url = !values.login && activityUrl(profile);
   const untilCarousel = values['until-carousel'];
   const { all, since } = values;
   if (since !== undefined && !isCalendarDay(since)) throw new Error('--since must be a valid YYYY-MM-DD date.');
@@ -513,7 +613,7 @@ async function run(args) {
 
   await mkdir(profileDirectory, { recursive: true, mode: 0o700 });
   if (values.login) {
-    const browser = spawn('google-chrome', [
+    const browser = spawn(chromeExecutable(), [
       '--user-data-dir=' + profileDirectory,
       '--no-first-run',
       '--disable-background-mode',
@@ -538,7 +638,8 @@ async function run(args) {
       // The activity report reads media links and covers without playing videos.
       await page.route(/^https:\/\/[^/]+\.licdn\.com(?:.*\/playlist\/vid\/|\/.*mp4-|\/.*\.mp4(?:\?|$))/, route => route.abort());
     }
-    const result = await scanActivity(page, url, { all, since, count, pages, articlesOnly: values['articles-only'], untilCarousel });
+    const result = await scanActivity(page, url, { all, since, count, pages, articlesOnly: values['articles-only'],
+      authoredOnly: values['authored-only'], includeCardText: values['include-card-text'], untilCarousel });
     const keyed = result.items.filter(({ url }) => /(?:activity|ugcPost|share)[-:]\d{19}/.test(url || ''));
     const unrecognized = keyed.filter(({ author, content, articleUrl, formats }) =>
       !author || (!content && !articleUrl && !formats.length));
@@ -552,7 +653,7 @@ async function run(args) {
     if (result.status !== 'unrecognized-feed-cards' &&
       (result.items.length || !['unavailable', 'sign-in-required', 'browser-crashed'].includes(result.status))) {
       const directory = process.env.npm_lifecycle_event === 'activity' ? process.env.INIT_CWD : process.cwd();
-      result.savedTo = await saveActivityCsv(result.items, { directory, output: values.output });
+      result.savedTo = await saveActivityCsv(result.items, { directory, output: values.output, date: new Date(result.capturedAt), report: result });
     }
     const { items, ...summary } = result;
     console.log(JSON.stringify({ ...summary, count: items.length }, null, 2));
@@ -567,7 +668,7 @@ async function run(args) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   run(process.argv.slice(2)).catch((error) => {
     console.error(error.message);
     process.exitCode = 1;
