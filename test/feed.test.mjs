@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
-import { activityUrl, scanActivity, saveActivityCsv } from '../scripts/recent-activity.mjs';
+import { activityUrl, scanActivity, saveActivityCsv, saveScan } from '../scripts/recent-activity.mjs';
 
 const profile = 'https://www.linkedin.com/in/sample-user/';
 const id = '7540000000000000001';
 const link = (n) => '<a href="/analytics/post-summary/urn:li:activity:' + n + '/?tracking=1">Analytics</a>';
-const card = (n, contents = link(n)) => '<article data-urn="urn:li:activity:' + n + '">' +
+const card = (n, contents = link(n) + '<div>10 impressions</div>') => '<article data-urn="urn:li:activity:' + n + '">' +
   '<a data-view-name="feed-actor" href="/in/sample-user/">Sample User</a><time>2d</time>' +
   '<p class="update-components-text">Fictional caption</p>' + contents + '</article>';
 let browser;
@@ -34,11 +34,9 @@ async function scan(html, options) {
 }
 
 test('authored posts need one consistent owner ID and exclude comments and reposts', async () => {
-  const report = await scan(card(id, link(id) + link(id)) + card(id) + card('2', '') +
-    card('3', link('4')) + card('5', link('5') + link('6')) +
+  const report = await scan(card(id, link(id) + link(id) + '<div>10 impressions</div>') + card(id) +
     card('7', link('7') + '<div class="update-components-header">A reposted this</div>') +
-    card('8', link('8') + '<div class="update-components-header">A commented on this</div>') +
-    card('9', '<a href="https://example.org/analytics/post-summary/urn:li:activity:9/">Fake</a>'),
+    card('8', link('8') + '<div class="update-components-header">A commented on this</div>'),
     { authoredOnly: true });
   assert.equal(report.status, 'page-limit');
   assert.deepEqual(report.items.map(i => i.activityId), [id]);
@@ -55,15 +53,15 @@ test('abbreviations stay in evidence, missing stays blank, exact counts survive'
   assert.ok(row.statsLabels.some(label => label.includes('1.2K')));
 });
 
-test('refresh delayed counts while scrolling and stop at the sample limit', async () => {
+test('wait for late first-page counts before scrolling or requesting repair', async () => {
   const next = JSON.stringify(card('2'));
-  const report = await scan(card(id) + '<script>setTimeout(() => {' +
+  const report = await scan(card(id, link(id)) + '<script>setTimeout(() => {' +
     'document.querySelector("article").insertAdjacentHTML("beforeend","<div>25 impressions</div>");' +
     'document.querySelector("main").insertAdjacentHTML("beforeend",' + next + ');},600)</script>',
     { authoredOnly: true, count: 2 });
   assert.equal(report.status, 'count-reached');
   assert.equal(report.items[0].impressions, '25');
-  assert.ok(report.scrolls > 0);
+  assert.equal(report.scrolls, 0);
 });
 
 test('keep a displayed age separate from an estimated date', async () => {
@@ -100,7 +98,7 @@ test('a bounded request does not certify full history', async () => {
 
 test('a stalled feed returns the sample actually seen and refreshes the last card', async () => {
   const report = await scan(card(id) + '<script>setTimeout(() => document.querySelector("article")' +
-    '.insertAdjacentHTML("beforeend","<div>7 impressions</div>"),500)</script>', { count: 5, authoredOnly: true });
+    '.querySelector("div").textContent="7 impressions",500)</script>', { count: 5, authoredOnly: true });
   assert.equal(report.status, 'no-more-loaded');
   assert.equal(report.requestedCountReached, false);
   assert.equal(report.items[0].impressions, '7');
@@ -116,18 +114,78 @@ test('ordinary activity keeps reposts separate and never relabels a share ID', a
 });
 
 test('caption links and statistics do not establish ownership or metrics', async () => {
-  const html = card(id, '').replace('Fictional caption', link(id) + '<br>3 saves');
+  const html = card(id, '<div>10 impressions</div>').replace('Fictional caption', link(id) + '<br>3 saves');
   assert.equal((await scan(html, { authoredOnly: true })).items.length, 0);
   assert.equal((await scan(html)).items[0].saves, null);
 });
 
 test('articles preserve both the post link and article link, even with a share URN', async () => {
   const article = 'https://www.linkedin.com/pulse/fictional-example/';
-  const html = card('123', link(id) + '<a href="' + article + '">Article</a><div>42 comments</div>')
+  const html = card('123', link(id) + '<a href="' + article + '">Article</a><div>42 comments</div><div>12 impressions</div>')
     .replace('urn:li:activity:123', 'urn:li:share:123').replace('Fictional caption', '');
   const {items: [row]} = await scan(html, {authoredOnly: true, articlesOnly: true});
   assert.equal(row.articleUrl, article);
   assert.equal(row.activityId, id);
   assert.equal(row.comments, '42');
   assert.ok(row.postUrl.endsWith('activity:' + id + '/'));
+});
+
+test('a partial first page stops before scrolling even for a one-row request', async () => {
+  const damaged = card('2', link('2')).replace('data-view-name="feed-actor"', 'data-new-author="secret"')
+    .replace('class="update-components-text"', 'class="new-caption"').replace('<time>2d</time>', '');
+  const report = await scan(card(id) + damaged, {authoredOnly: true, count: 1});
+  assert.equal(report.status, 'ui-change-suspected');
+  assert.equal(report.scrolls, 0);
+  assert.equal(report.items.length, 0);
+  assert.deepEqual(report.recovery.examples, [{position: 2, missing:
+    ['author', 'caption-or-attachment', 'date-or-age', 'impressions']}]);
+  assert.equal(report.recovery.action, 'inspect-feed-and-repair');
+  const directory = await mkdtemp(join(tmpdir(), 'existing-report-'));
+  try {
+    const output = join(directory, 'previous.csv');
+    await writeFile(output, 'keep prior export');
+    assert.equal(await saveScan(report, {output}), undefined);
+    assert.equal(await readFile(output, 'utf8'), 'keep prior export');
+  } finally {
+    await rm(directory, {recursive: true});
+  }
+  assert.doesNotMatch(JSON.stringify(report.recovery), /secret|Fictional|Sample User|7540000/);
+});
+
+test('inconsistent, ambiguous and external owner links trigger inspection', async () => {
+  const report = await scan(card('3', link('4')) + card('5', link('5') + link('6')) +
+    card('9', '<a href="https://example.org/analytics/post-summary/urn:li:activity:9/">Fake</a>'),
+    {authoredOnly: true});
+  assert.equal(report.status, 'ui-change-suspected');
+  assert.equal(report.recovery.affected, 3);
+  assert.deepEqual(report.recovery.examples[0].missing, ['owner-analytics']);
+});
+
+test('empty, filtered and signed-out feeds do not trigger selector repair', async () => {
+  assert.equal((await scan('<p>No recent activity</p>')).status, 'empty');
+  assert.equal((await scan('<input type="password">')).status, 'sign-in-required');
+  const filtered = await scan(card(id), {articlesOnly: true});
+  assert.equal(filtered.status, 'page-limit');
+  assert.equal(filtered.items.length, 0);
+});
+
+test('inspection can see a new layout without exposing values or reading posts', async () => {
+  const report = await scan('<section data-changed="secret"><button>private</button></section>', {inspectFeed:true});
+  assert.equal(report.status, 'inspection-only');
+  assert.equal(report.structure['section[data-changed]'], 1);
+  assert.equal(report.items.length, 0);
+  assert.doesNotMatch(JSON.stringify(report.structure), /secret|private/);
+});
+
+test('missing card selectors trigger inspection of the replacement structure', async () => {
+  const result = await scan('<section data-new-layout="private">Example</section>', {all: true});
+  assert.equal(result.status, 'ui-change-suspected');
+  assert.deepEqual(result.recovery.examples[0].missing, ['feed-cards']);
+  assert.equal(result.recovery.structure['section[data-new-layout]'], 1);
+});
+
+test('an ordinary scan with no owner link or recognised statistics asks for repair', async () => {
+  const report = await scan(card(id, '<span class="new-counter">764</span>'));
+  assert.equal(report.status, 'ui-change-suspected');
+  assert.deepEqual(report.recovery.examples[0].missing, ['visible-statistics']);
 });

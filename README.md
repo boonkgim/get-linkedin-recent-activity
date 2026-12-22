@@ -67,3 +67,13 @@ The command prints the saved path. Default files are under `linkedin/recent-acti
 ## Troubleshooting
 
 If Chrome reports the profile is in use, close the dedicated sign-in window. If prompted to sign in, stop and repeat the login step yourself. If the feed layout changes, check a small sample against the visible cards before trusting the export. The parser expects English labels.
+
+## What happens when LinkedIn changes its layout?
+
+Before scrolling, the collector checks the first visible batch, including rows beyond a requested sample. It waits briefly for late fields. A missing card layout or incomplete post can produce `ui-change-suspected` (exit 3). The report identifies the affected positions and fields without replacing your previous CSV.
+
+When running through an agent, the [recovery instructions](SKILL.md#browser-recovery) direct it to inspect the rendered feed, reproduce the issue with a fictional card, repair confirmed selector changes, test one batch and retry the original request. A standalone terminal command reports the issue and does not edit its own source. To inspect the structure manually, run the following command with your own profile.
+
+```sh
+npm run activity -- https://www.linkedin.com/in/your-name/ --inspect-feed
+```

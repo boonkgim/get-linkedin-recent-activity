@@ -8,6 +8,7 @@ import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright';
+import { firstPageIssues, inspectStructure, recoveryReport } from './feed-health.mjs';
 
 const origin = 'https://www.linkedin.com';
 function chromeExecutable() {
@@ -30,7 +31,7 @@ const cardSelector = [
   '[role="listitem"][componentkey^="update-card-focus"]',
   'article',
 ].join(',');
-const emptyMessage = /no (recent )?activity\b|nothing to see (here|for now)/i;
+const emptyMessage = /^(?:no (?:recent )?activity(?: yet)?|nothing to see (?:here|for now))[.!]?$/i;
 const blockedPath = /^\/(login|uas|authwall|checkpoint|challenge)(\/|$)/;
 const moreSelector = ':is(button, a, [role="button"]):not(:is(' + cardSelector + ') *)';
 const metrics = ['impressions', 'reactions', 'comments', 'reposts', 'views', 'saves', 'sends'];
@@ -292,6 +293,7 @@ async function readCards(main, memberPath, revealDocumentKey = null) {
       }
       return {
         key,
+        excluded: Boolean(reaction || repost || otherActor),
         activityId: urn?.match(/^urn:li:activity:(\d+)$/)?.[1] || postUrl?.match(/activity[-:](\d+)/)?.[1],
         item: eligible ? {
           type,
@@ -355,7 +357,14 @@ export function publicationDay(date, activityId) {
 }
 
 export async function scanActivity(page, url, options = {}) {
-  const result = await collectFeed(page, url, options);
+  let result = await collectFeed(page, url, options);
+  if (!result.recovery && result.items.length && !['browser-crashed', 'sign-in-required', 'unavailable'].includes(result.status)) {
+    const unknown = result.items.filter(row => !row.author || (!row.content && !row.articleUrl && !row.formats.length));
+    if (unknown.length) result.unrecognizedCards = unknown.length;
+    if (unknown.length === result.items.length) {
+      result = await recoveryReport(page, result, [{ missing: ['recognisable-feed-cards'] }]);
+    }
+  }
   result.capturedAt = new Date().toISOString();
   result.requestedCountReached = result.requestedCount == null ? null : result.items.length >= result.requestedCount;
   return result;
@@ -370,6 +379,7 @@ async function collectFeed(page, url, {
   articlesOnly = false,
   authoredOnly = false,
   includeCardText = false,
+  inspectFeed = false,
 } = {}) {
   const useDefaultBatch = !all && !since && !untilCarousel && count === Infinity;
   pages ??= useDefaultBatch ? 1 : Infinity;
@@ -388,17 +398,30 @@ async function collectFeed(page, url, {
     return { ...result, httpStatus: response?.status() ?? null };
   }
 
+  const signIn = page.locator('input[type=password]:visible, form[action*="login"] input:visible, iframe[src*="captcha"]:visible').first();
+  const blocked = async () => restricted(page) || await signIn.isVisible();
+  const onFeed = () => {
+    const here = new URL(page.url());
+    return here.origin === expected.origin && here.pathname === loaded.pathname;
+  };
   const main = page.locator('main').first();
   const modernFeed = main.locator('[role="list"][componentkey^="container-update-list"]').first();
   const cards = main.locator(':is(' + cardSelector + '):visible').first();
   const empty = main.getByText(emptyMessage).first();
-  const ready = await cards.or(empty).first().waitFor({ state: 'visible', timeout: 12000 })
+  if (inspectFeed) {
+    await page.waitForTimeout(2000);
+    if (await blocked()) return { ...result, status: 'sign-in-required' };
+    if (!onFeed()) return result;
+    return { ...result, status: 'inspection-only', structure: await inspectStructure(page) };
+  }
+  const ready = await cards.or(empty).or(signIn).first().waitFor({ state: 'visible', timeout: 12000 })
     .then(() => true, (error) => {
       if (error.name !== 'TimeoutError') throw error;
       return false;
     });
-  if (restricted(page)) return { ...result, status: 'sign-in-required' };
-  if (!ready) return result;
+  if (await blocked()) return { ...result, status: 'sign-in-required' };
+  if (!onFeed()) return result;
+  if (!ready) return recoveryReport(page, result, [{ missing: ['feed-cards'] }]);
   if (await empty.isVisible() && !await cards.isVisible()) return { ...result, status: 'empty' };
 
   const memberPath = expected.pathname.split('/recent-activity/')[0];
@@ -440,7 +463,16 @@ async function collectFeed(page, url, {
   }, retry);
   try {
     let previous = [];
-    let current = await readCards(main, memberPath);
+    let current;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt) await page.waitForTimeout(750);
+      if (await blocked()) return { ...result, status: 'sign-in-required' };
+      if (!onFeed()) return result;
+      current = await readCards(main, memberPath);
+      const issues = firstPageIssues(current, authoredOnly);
+      if (!issues.length) break;
+      if (attempt === 2) return recoveryReport(page, result, issues);
+    }
     while (current.length) {
       refreshMetrics(current);
       result.pagesScanned += 1;
@@ -506,12 +538,9 @@ async function collectFeed(page, url, {
       let retried = false;
       do {
         await page.waitForTimeout(350);
-        if (restricted(page)) return { ...result, status: 'sign-in-required' };
-        const currentUrl = new URL(page.url());
-        if (currentUrl.origin !== expected.origin || currentUrl.pathname !== loaded.pathname) {
-          return { ...result, status: 'unavailable' };
-        }
-        if (!await main.isVisible()) return { ...result, status: 'unavailable' };
+        if (await blocked()) return { ...result, status: 'sign-in-required' };
+        if (!onFeed()) return { ...result, status: 'unavailable' };
+        if (!await main.isVisible()) return recoveryReport(page, result, [{ missing: ['feed-container'] }]);
         current = await readCards(main, memberPath);
         refreshMetrics(current);
         if (appendedRows(previous, current).length) break;
@@ -522,14 +551,22 @@ async function collectFeed(page, url, {
         }
       } while (Date.now() < waitUntil);
 
+      if (!current.length) return recoveryReport(page, result, [{ missing: ['feed-cards'] }]);
       if (!appendedRows(previous, current).length) {
         return { ...result, status: Date.now() >= deadline ? 'time-limit' : 'no-more-loaded' };
       }
     }
     return result;
   } catch (error) {
-    if (!/\b(?:page|target) crashed\b/i.test(error.message)) throw error;
-    return { ...result, status: 'browser-crashed' };
+    if (page.isClosed() || /\b(?:page|target) crashed\b/i.test(error.message)) {
+      return { ...result, status: 'browser-crashed' };
+    }
+    if (await blocked()) return { ...result, status: 'sign-in-required' };
+    if (!onFeed()) return { ...result, status: 'unavailable' };
+    if (error.name === 'TimeoutError' || /(?:locator|page)\.evaluate/.test(error.message)) {
+      return recoveryReport(page, result, [{ missing: ['feed-extraction'] }]);
+    }
+    throw error;
   }
 }
 
@@ -576,6 +613,12 @@ export async function saveActivityCsv(items, { directory = process.cwd(), output
   return destination;
 }
 
+export async function saveScan(report, options = {}) {
+  if (report.recovery || report.status === 'inspection-only' || report.status === 'sign-in-required') return;
+  if (!report.items.length && ['unavailable', 'browser-crashed'].includes(report.status)) return;
+  return saveActivityCsv(report.items, { ...options, date: new Date(report.capturedAt), report });
+}
+
 async function run(args) {
   const { values, positionals } = parseArgs({
     args,
@@ -585,6 +628,7 @@ async function run(args) {
       pages: { type: 'string' },
       all: { type: 'boolean' },
       since: { type: 'string' },
+      'inspect-feed': { type: 'boolean' },
       'include-card-text': { type: 'boolean' },
       'authored-only': { type: 'boolean' },
       'articles-only': { type: 'boolean' },
@@ -595,7 +639,7 @@ async function run(args) {
     },
   });
   if (values.help) {
-    console.log('Usage: npm run --silent activity -- [profile URL] [--count N] [--pages N] [--all | --since YYYY-MM-DD] [--authored-only] [--include-card-text] [--articles-only] [--until-carousel] [--output FILE] [--login]');
+    console.log('Usage: npm run --silent activity -- [profile URL] [--count N] [--pages N] [--all | --since YYYY-MM-DD] [--authored-only] [--inspect-feed] [--include-card-text] [--articles-only] [--until-carousel] [--output FILE] [--login]');
     return;
   }
   if (positionals.length > 1) throw new Error('Provide at most one LinkedIn profile URL.');
@@ -639,28 +683,18 @@ async function run(args) {
       await page.route(/^https:\/\/[^/]+\.licdn\.com(?:.*\/playlist\/vid\/|\/.*mp4-|\/.*\.mp4(?:\?|$))/, route => route.abort());
     }
     const result = await scanActivity(page, url, { all, since, count, pages, articlesOnly: values['articles-only'],
-      authoredOnly: values['authored-only'], includeCardText: values['include-card-text'], untilCarousel });
-    const keyed = result.items.filter(({ url }) => /(?:activity|ugcPost|share)[-:]\d{19}/.test(url || ''));
-    const unrecognized = keyed.filter(({ author, content, articleUrl, formats }) =>
-      !author || (!content && !articleUrl && !formats.length));
-    if (unrecognized.length) {
-      result.unrecognizedCards = unrecognized.length;
-      result.unrecognizedCardUrls = unrecognized.slice(0, 5).map(({ url }) => url);
-      if (unrecognized.length === keyed.length && ['page-limit', 'count-reached', 'no-more-loaded'].includes(result.status)) {
-        result.status = 'unrecognized-feed-cards';
-      }
-    }
-    if (result.status !== 'unrecognized-feed-cards' &&
-      (result.items.length || !['unavailable', 'sign-in-required', 'browser-crashed'].includes(result.status))) {
-      const directory = process.env.npm_lifecycle_event === 'activity' ? process.env.INIT_CWD : process.cwd();
-      result.savedTo = await saveActivityCsv(result.items, { directory, output: values.output, date: new Date(result.capturedAt), report: result });
-    }
+      inspectFeed: values['inspect-feed'], authoredOnly: values['authored-only'], includeCardText: values['include-card-text'], untilCarousel });
+    const directory = process.env.npm_lifecycle_event === 'activity' ? process.env.INIT_CWD : process.cwd();
+    const savedTo = await saveScan(result, { directory, output: values.output });
+    if (savedTo) result.savedTo = savedTo;
     const { items, ...summary } = result;
     console.log(JSON.stringify({ ...summary, count: items.length }, null, 2));
-    if (result.status === 'sign-in-required') {
+    if (result.recovery) {
+      process.exitCode = 3;
+    } else if (result.status === 'sign-in-required') {
       console.error('Sign in first with npm run --silent activity -- --login');
       process.exitCode = 2;
-    } else if (['unavailable', 'browser-crashed', 'unrecognized-feed-cards'].includes(result.status)) {
+    } else if (['unavailable', 'browser-crashed'].includes(result.status)) {
       process.exitCode = 1;
     }
   } finally {
