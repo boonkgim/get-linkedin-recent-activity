@@ -2,30 +2,37 @@
 
 ## What is this?
 
-Get LinkedIn Recent Activity is a skill for AI agents such as Claude Code and Codex. It reads your LinkedIn activity feed and saves your post links and visible statistics in a CSV file you can open in Excel or Google Sheets.
+This skill lets Claude Code or Codex collect your LinkedIn posts and their visible stats from your activity feed. It saves the post links, impressions, reactions, comments and repost counts in a CSV file you can open in Excel or Google Sheets.
 
-## Copy this into Claude Code or Codex
+[See a sample spreadsheet](examples/activity.csv)
+
+## How to install
+
+Copy this into Claude Code or Codex on your computer.
 
 ```text
-Install this skill for me and follow its instructions.
+Install this skill for me and follow its setup instructions.
 https://github.com/boonkgim/get-linkedin-recent-activity
 
-Ask me for my LinkedIn profile link and help me sign in.
-Collect the visible stats for all the posts I wrote that you can
-find in my activity feed. Skip reposts and comments I left elsewhere.
-
-Save the results as a CSV on my computer. Show me where you saved
-it and which five posts got the most comments. Include their links.
+Ask me for my LinkedIn profile link and open Chrome so I can sign in.
 ```
 
-When Chrome opens, sign in to LinkedIn yourself, then close that window and tell your agent you’re ready. Keep your password and verification codes private.
+Sign in to LinkedIn yourself. Keep your password and verification codes private. Once your feed appears, close that Chrome window and tell your agent you’re ready.
 
-## What you’ll get
+## Find your next post idea
 
-The [sample spreadsheet](examples/activity.csv) shows what the results look like. Each run saves a new file with post links and available counts for impressions, reactions, comments and reposts. A blank means the exact count was unavailable. LinkedIn may only show part of your history.
+If you’re deciding what to write this week, start with the topics that got people talking. Ask your agent to find those posts and suggest a follow-up.
 
-Try asking your agent a follow-up question.
+```text
+Collect the stats for all the posts I wrote that you can find in my
+LinkedIn activity feed. Skip reposts and comments I left elsewhere.
+Save the results as a CSV and tell me where to find it.
 
-> What do my most commented-on posts have in common? Suggest three follow-up posts I could write.
+Show me the five posts with the most comments. Include the links
+and comment counts. What topics do they have in common? Suggest
+three follow-up ideas and tell me which post inspired each one.
+```
+
+Each run saves a new file. LinkedIn may show only part of your history, and a blank count means the exact number was unavailable.
 
 [Instructions for AI agents](SKILL.md) · [MIT licence](LICENSE)
