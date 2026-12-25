@@ -264,7 +264,8 @@ async function readCards(main, memberPath, revealDocumentKey = null) {
           /^(?:go to )?next (page|slide)\b/i.test(button.getAttribute('aria-label') || content(button) || ''));
         formats.push(documentPages > 1 || (documentPages === null && nextPage) ? 'document_carousel' : 'document');
       }
-      if (card.querySelector('video, [data-view-name="feed-update-video"], img[src*="/videocover-"], img[data-src*="/videocover-"]')) {
+      // The empty player and its button render before the video element does.
+      if (card.querySelector('video, [data-vjs-player], button[aria-label="Play video" i], [data-view-name="feed-update-video"], img[src*="/videocover-"], img[data-src*="/videocover-"]')) {
         formats.push('video');
       }
       const photos = [...card.querySelectorAll(photoSelector)].filter((image) => !document?.contains(image));

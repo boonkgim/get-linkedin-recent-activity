@@ -64,6 +64,17 @@ test('wait for late first-page counts before scrolling or requesting repair', as
   assert.equal(report.scrolls, 0);
 });
 
+test('recognise a video from its placeholder before the player loads', async () => {
+  const stats = link(id) + '<div>10 impressions</div>';
+  for (const placeholder of ['<div data-vjs-player="true" class="video-js"></div>',
+    '<button aria-label="Play video">Play</button>']) {
+    const { items: [row] } = await scan(card(id, stats + placeholder));
+    assert.deepEqual(row.formats, ['video']);
+  }
+  const { items: [text] } = await scan(card(id, stats));
+  assert.deepEqual(text.formats, ['text_only']);
+});
+
 test('keep a displayed age separate from an estimated date', async () => {
   const report = await scan(card(id), { since: '2020-01-01', pages: 1 });
   assert.equal(report.items[0].dateSource, 'activity-id-estimate');
